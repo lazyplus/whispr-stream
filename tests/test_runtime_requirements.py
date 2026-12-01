@@ -1,6 +1,8 @@
 from pathlib import Path
 import re
 
+from packaging.requirements import Requirement
+
 
 ROOT = Path(__file__).parents[1]
 LOCKED_REQUIREMENT = re.compile(
@@ -8,12 +10,12 @@ LOCKED_REQUIREMENT = re.compile(
 )
 
 
-def requirement_versions(path):
-    return {
-        line.split("==", 1)[0]: line.split("==", 1)[1]
+def read_requirements(path):
+    return [
+        Requirement(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
-    }
+    ]
 
 
 def locked_requirement_versions(path):
@@ -28,7 +30,7 @@ def locked_requirement_versions(path):
 
 
 def requirement_names(path):
-    return set(requirement_versions(path))
+    return {requirement.name for requirement in read_requirements(path)}
 
 
 def test_whisper_runtime_omits_conversion_only_pytorch_dependency():
@@ -52,14 +54,24 @@ def test_setup_and_release_runtime_install_whisper_without_dependencies():
 
 
 def test_release_runtime_uses_complete_hash_locked_inputs():
-    direct = requirement_versions(ROOT / "requirements-macos-arm64.txt")
-    direct_nodeps = requirement_versions(ROOT / "requirements-macos-arm64-nodeps.txt")
+    release_python = {"python_version": "3.12"}
+    direct = {
+        requirement.name: str(requirement.specifier)
+        for requirement in read_requirements(ROOT / "requirements-macos-arm64.txt")
+        if requirement.marker is None or requirement.marker.evaluate(release_python)
+    }
+    direct_nodeps = {
+        requirement.name: str(requirement.specifier)
+        for requirement in read_requirements(ROOT / "requirements-macos-arm64-nodeps.txt")
+    }
     regular_lock = locked_requirement_versions(ROOT / "requirements-macos-arm64.lock")
     nodeps_lock = locked_requirement_versions(ROOT / "requirements-macos-arm64-nodeps.lock")
     script = (ROOT / "WhisprStream" / "build-runtime.sh").read_text(encoding="utf-8")
 
-    assert direct == {name: regular_lock[name] for name in direct}
-    assert direct_nodeps == nodeps_lock == {"mlx-whisper": "0.4.3"}
+    assert direct.keys() == requirement_names(ROOT / "requirements-macos-arm64.txt")
+    assert direct == {name: f"=={regular_lock[name]}" for name in direct}
+    assert direct_nodeps == {"mlx-whisper": "==0.4.3"}
+    assert nodeps_lock == {"mlx-whisper": "0.4.3"}
     assert "requirements-macos-arm64.lock" in script
     assert "requirements-macos-arm64-nodeps.lock" in script
     assert script.count("--require-hashes") >= 2
