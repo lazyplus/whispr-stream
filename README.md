@@ -70,15 +70,17 @@ Custom Qwen3-ASR and MLX Whisper models are still under development. They are be
 Source builds require:
 
 - Xcode
-- Python 3.12
+- Python 3.12 or later
 
-The developer setup remains:
+From the repository root:
 
 ```bash
 ./setup-mac.sh
 WhisprStream/build.sh
 open WhisprStream.app
 ```
+
+Setup prefers `python3.12` when available and otherwise uses `python3`. To choose a different interpreter, run `PYTHON=python3.15 ./setup-mac.sh`, for example. If `.venv` already uses a different Python version, move it aside before switching.
 
 Source builds use the prepared local development engine and show **Development engine ready** in Settings. Open **Settings → Model** to download a model. To exercise the download UI without changing real runtime or model files, quit the app and launch it with:
 
