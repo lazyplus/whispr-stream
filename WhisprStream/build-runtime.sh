@@ -19,7 +19,7 @@ if [ -f "$SIGNING_CERT_SHA1_FILE" ]; then
     PINNED_SIGNING_CERT_SHA1="$(tr -d '\r\n' < "$SIGNING_CERT_SHA1_FILE" \
         | tr '[:upper:]' '[:lower:]')"
 fi
-DEPENDENCY_SET="${DEPENDENCY_SET:-mlx-qwen3-asr-0.3.5+mlx-whisper-0.4.3}"
+DEPENDENCY_SET="${DEPENDENCY_SET:-mlx-qwen3-asr-0.4.4+mlx-whisper-0.4.3}"
 RUNTIME_MINIMUM_MACOS="${RUNTIME_MINIMUM_MACOS:-14.0}"
 RELEASE="${RELEASE:-1}"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/whisprstream-runtime.XXXXXX")"
