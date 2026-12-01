@@ -30,11 +30,6 @@ if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info[:2] < (3, 12))'; then
     exit 1
 fi
 
-REQUIREMENTS=requirements-macos-arm64.txt
-if [ "$PYTHON_VERSION" != "3.12" ]; then
-    REQUIREMENTS=requirements-macos-arm64-newer-python.txt
-fi
-
 if [ -x "$VENV/bin/python" ]; then
     VENV_PYTHON_VERSION="$("$VENV/bin/python" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
     if [ "$VENV_PYTHON_VERSION" != "$PYTHON_VERSION" ]; then
@@ -47,7 +42,7 @@ echo "▸ creating virtual environment at $VENV"
 "$PYTHON" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade pip
 echo "▸ installing Apple Silicon ASR dependencies"
-"$VENV/bin/python" -m pip install -r "$REQUIREMENTS"
+"$VENV/bin/python" -m pip install -r requirements-macos-arm64.txt
 "$VENV/bin/python" -m pip install --no-deps -r requirements-macos-arm64-nodeps.txt
 
 echo "✓ setup complete"
