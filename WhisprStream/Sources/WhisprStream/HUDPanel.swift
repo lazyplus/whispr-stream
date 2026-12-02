@@ -22,6 +22,7 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
     private var presentation = HUDPresentationState()
 
     var presentationGeneration: UInt64 { presentation.generation }
+    var isDismissing: Bool { presentation.phase == .dismissing }
 
     init(state: AppState) {
         super.init(

@@ -210,6 +210,7 @@ enum TriggerShortcutValidationError: LocalizedError, Equatable {
     case escapeIsReserved
     case unsupportedKey
     case invalidStoredShortcut
+    case conflictsWithOtherShortcut
 
     var errorDescription: String? {
         switch self {
@@ -221,6 +222,8 @@ enum TriggerShortcutValidationError: LocalizedError, Equatable {
             return "That key cannot be used as a recording shortcut."
         case .invalidStoredShortcut:
             return "That saved shortcut is no longer valid."
+        case .conflictsWithOtherShortcut:
+            return "Choose different shortcuts for recording and canceling dictation."
         }
     }
 }
@@ -304,6 +307,11 @@ struct TriggerShortcut: Codable, Equatable, Hashable {
                 throw TriggerShortcutValidationError.ordinaryKeyRequiresModifier
             }
         }
+    }
+
+    func conflicts(with other: TriggerShortcut?) -> Bool {
+        guard let other else { return false }
+        return keyCode == other.keyCode && modifiers == other.modifiers
     }
 
     var compactDisplay: String {

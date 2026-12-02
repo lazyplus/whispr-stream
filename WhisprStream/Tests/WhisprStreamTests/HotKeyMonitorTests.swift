@@ -230,6 +230,81 @@ final class HotKeyMonitorTests: XCTestCase {
         XCTAssertEqual(tapStops, 1)
     }
 
+    func testEscapeCancelIsSeparateFromTriggerRelease() throws {
+        let monitor = HotKeyMonitor(shortcut: semicolonShortcut, mode: .hold)
+        var stops = 0
+        var cancels = 0
+        monitor.onStart = { true }
+        monitor.onStop = { stops += 1 }
+        monitor.onCancel = {
+            cancels += 1
+            monitor.cancelActiveDictation()
+        }
+        defer { monitor.onCancel = nil }
+
+        let modifiers: NSEvent.ModifierFlags = [.control, .option, .shift]
+        let escape = try primaryEvent(type: .keyDown, modifiers: modifiers, keyCode: 53)
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: modifiers))
+        monitor.handle(escape)
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: modifiers))
+        XCTAssertEqual(cancels, 1)
+        XCTAssertEqual(stops, 0)
+
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: modifiers))
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: modifiers))
+        XCTAssertEqual(stops, 1)
+        monitor.handle(escape)
+        monitor.handle(try primaryEvent(
+            type: .keyDown, modifiers: modifiers, keyCode: 53, isARepeat: true
+        ))
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: modifiers, keyCode: 53))
+        XCTAssertEqual(cancels, 2)
+    }
+
+    func testCustomCancelShortcutMatchesModifiersInBothActivationModes() throws {
+        let cancel = TriggerShortcut(keyCode: 111, modifiers: [.control], key: .function(number: 12))
+        for mode in [ActivationMode.hold, .tap] {
+            let monitor = HotKeyMonitor(shortcut: semicolonShortcut, mode: mode, cancelShortcut: cancel)
+            var starts = 0
+            var stops = 0
+            var cancels = 0
+            monitor.onStart = { starts += 1; return true }
+            monitor.onStop = { stops += 1 }
+            monitor.onCancel = { [weak monitor] in
+                cancels += 1
+                monitor?.cancelActiveDictation()
+            }
+
+            let modifiers: NSEvent.ModifierFlags = [.control, .option, .shift]
+            monitor.handle(try primaryEvent(type: .keyDown, modifiers: modifiers))
+            if mode == .tap {
+                monitor.handle(try primaryEvent(type: .keyUp, modifiers: modifiers))
+            }
+            monitor.handle(try primaryEvent(type: .keyDown, modifiers: [], keyCode: 53))
+            monitor.handle(try primaryEvent(type: .keyDown, modifiers: [], keyCode: cancel.keyCode))
+            XCTAssertEqual(cancels, 0)
+            let cancelModifiers: NSEvent.ModifierFlags = mode == .hold ? modifiers : [.control]
+            monitor.handle(try primaryEvent(type: .keyDown, modifiers: cancelModifiers, keyCode: cancel.keyCode))
+            monitor.handle(try primaryEvent(type: .keyUp, modifiers: modifiers))
+            XCTAssertEqual(cancels, 1)
+            XCTAssertEqual(stops, 0)
+            monitor.handle(try primaryEvent(type: .keyDown, modifiers: modifiers))
+            XCTAssertEqual(starts, 2)
+        }
+    }
+
+    func testModifierOnlyCancelShortcutFiresOnPress() throws {
+        let key = TriggerKey.rightControl
+        let monitor = HotKeyMonitor(
+            shortcut: semicolonShortcut, mode: .tap, cancelShortcut: .modifierOnly(key)
+        )
+        var cancels = 0
+        monitor.onCancel = { cancels += 1 }
+        monitor.handle(try modifierFlagsEvent(modifiers: key.flag, keyCode: key.keyCode))
+        monitor.handle(try modifierFlagsEvent(modifiers: [], keyCode: key.keyCode))
+        XCTAssertEqual(cancels, 1)
+    }
+
     func testChordTimeoutSuppressesLaterHoldRelease() throws {
         let monitor = HotKeyMonitor(shortcut: semicolonShortcut, mode: .hold)
         var stops = 0

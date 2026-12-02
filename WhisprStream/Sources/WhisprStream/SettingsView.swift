@@ -301,6 +301,7 @@ private struct GeneralTab: View {
                 .pickerStyle(.segmented)
 
                 TriggerShortcutEditor(settings: settings)
+                TriggerShortcutEditor(settings: settings, isCancellation: true)
             } header: {
                 Text("Dictation")
             } footer: {

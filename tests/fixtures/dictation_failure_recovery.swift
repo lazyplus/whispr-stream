@@ -60,9 +60,10 @@ final class HotKeyMonitor {
     var active = false
     var onStart: (() -> Bool)?
     var onStop: (() -> Void)?
-    init(shortcut: Int, mode: Int) {}
+    var onCancel: (() -> Void)?
+    init(shortcut: Int, mode: Int, cancelShortcut: Int?) {}
     func cancelActiveDictation() { active = false }
-    func rebind(shortcut: Int, mode: Int) {}
+    func rebind(shortcut: Int, mode: Int, cancelShortcut: Int?) {}
     func setSuspendedForShortcutCapture(_ suspended: Bool) {}
 }
 final class State {
@@ -89,6 +90,7 @@ final class Settings {
     var copyToClipboard = true, playSound = true
     var audioSource: AudioSource = .microphone, captureCorrections = false
     var reviewUncertainWords = false, learnFromCorrections = true, isCapturingTriggerShortcut = false
+    var cancelShortcut: Int?
     var triggerShortcut = 0, activationMode = 0, shortUtteranceLanguage = "auto"
     var onHotKeyConfigurationChange: (() -> Void)?
     var onTriggerShortcutCaptureChange: ((Bool) -> Void)?
@@ -107,7 +109,7 @@ enum ShortUtteranceLanguageResolver {
     static func modelLanguage(for value: String) -> String? { nil }
 }
 final class Panel {
-    var presentationGeneration = 0, isVisible = false
+    var presentationGeneration = 0, isVisible = false, isDismissing = false
     var onPresent: (() -> Void)?
     func present() { onPresent?(); presentationGeneration += 1; isVisible = true }
     func dismiss(completion: (() -> Void)? = nil) { isVisible = false; completion?() }
@@ -512,6 +514,32 @@ case "reload":
     app.failNextLaunch = true
     app.reloadASR()
     check(app.asr == nil && !app.settings.isReloadingModel, "failed model reload uses failure cleanup")
+case "escape-cancel":
+    for finalizeBeforeEscape in [false, true] {
+        let app = readyApp()
+        app.settings.captureCorrections = true
+        let old = app.asr!
+        let priorDeliveries = app.delivered
+        app.hotkey.onCancel?()
+        check(app.asr === old, "Escape while idle leaves the engine running")
+        check(app.hotkey.onStart?() == true, "first dictation starts")
+        app.hotkey.active = true
+        app.capture.onBuffer?(Data([1, 2]), 0.5)
+        if finalizeBeforeEscape { app.endDictation() }
+
+        app.hotkey.onCancel?()
+        check(!app.capture.capturing && !app.state.timerRunning && !app.hotkey.active, "Escape stops capture and resets the hotkey")
+        check(!app.panel.isVisible && app.state.phase == .idle, "Escape dismisses the HUD")
+        check(old.shutdowns == 1 && old.stops == (finalizeBeforeEscape ? 1 : 0), "Escape aborts the old sidecar")
+        check(app.utteranceAudio.snapshot().isEmpty, "Escape discards retained audio")
+
+        check(app.hotkey.onStart?() == true, "the next dictation starts")
+        app.endDictation()
+        old.onEvent?(.final(text: "cancelled", secs: 1, ms: 1, reviews: []))
+        check(app.delivered == priorDeliveries, "late cancelled text is ignored during the next transcription")
+        app.asr.onEvent?(.final(text: "next", secs: 1, ms: 1, reviews: []))
+        check(app.delivered == priorDeliveries + ["next"], "the next transcription is delivered")
+    }
 case "normal":
     let app = listeningApp()
     let service = app.asr!

@@ -15,6 +15,34 @@ final class TriggerShortcutSettingsTests: XCTestCase {
         )
     }
 
+    func testCancelShortcutPersistsAndResetsToEscape() {
+        let defaults = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        XCTAssertNil(settings.cancelShortcut)
+
+        let shortcut = TriggerShortcut(keyCode: 111, modifiers: [], key: .function(number: 12))
+        settings.setCancelShortcut(shortcut)
+        XCTAssertEqual(Settings(defaults: defaults).cancelShortcut, shortcut)
+        settings.setCancelShortcut(nil)
+        XCTAssertNil(Settings(defaults: defaults).cancelShortcut)
+    }
+
+    func testCancelShortcutRejectsMatchingPhysicalBinding() throws {
+        let defaults = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        settings.triggerShortcut = TriggerShortcut(
+            keyCode: 41, modifiers: [.option], key: .printable(fallbackLabel: ";")
+        )
+        let conflict = TriggerShortcut(
+            keyCode: 41, modifiers: [.option], key: .printable(fallbackLabel: ":")
+        )
+        settings.setCancelShortcut(conflict)
+        XCTAssertNil(settings.cancelShortcut)
+
+        defaults.set(try JSONEncoder().encode(conflict), forKey: "cancelShortcut.v1")
+        XCTAssertNil(Settings(defaults: defaults).cancelShortcut)
+    }
+
     func testLegacyModifierMigratesToVersionedShortcut() {
         let defaults = makeDefaults()
         defaults.set(TriggerKey.leftOption.rawValue, forKey: "triggerKey")

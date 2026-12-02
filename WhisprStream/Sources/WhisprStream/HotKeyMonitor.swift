@@ -8,6 +8,7 @@ import AppKit
 final class HotKeyMonitor {
     private var shortcut: TriggerShortcut
     private var mode: ActivationMode
+    private var cancelShortcut: TriggerShortcut?
 
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -21,10 +22,13 @@ final class HotKeyMonitor {
     var onStart: (() -> Bool)?
     /// Stop capturing and transcribe.
     var onStop: (() -> Void)?
+    /// Escape can also cancel while the app is waiting for the final result.
+    var onCancel: (() -> Void)?
 
-    init(shortcut: TriggerShortcut, mode: ActivationMode) {
+    init(shortcut: TriggerShortcut, mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
         self.shortcut = shortcut
         self.mode = mode
+        self.cancelShortcut = cancelShortcut
     }
 
     /// Backwards-compatible construction for callers/tests that still name a
@@ -57,7 +61,7 @@ final class HotKeyMonitor {
     /// Apply new settings. A mode or shortcut change ends any in-flight
     /// recording, then installs the new configuration unless capture is
     /// currently suspended for the local recorder.
-    func rebind(shortcut: TriggerShortcut, mode: ActivationMode) {
+    func rebind(shortcut: TriggerShortcut, mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
         if isActive {
             isActive = false
             onStop?()
@@ -65,6 +69,7 @@ final class HotKeyMonitor {
         isPhysicalTriggerDown = false
         self.shortcut = shortcut
         self.mode = mode
+        self.cancelShortcut = cancelShortcut
         guard !isSuspended else { return }
         start()
     }
@@ -116,12 +121,41 @@ final class HotKeyMonitor {
         guard !isSuspended,
               !SyntheticInputEvent.wasGeneratedByWhisprStream(event) else { return }
 
+        if matchesCancellation(event) {
+            onCancel?()
+            return
+        }
+
         switch shortcut.key {
         case let .modifier(key):
             handleModifierEvent(event, key: key)
         default:
             handleChordEvent(event)
         }
+    }
+
+    private func matchesCancellation(_ event: NSEvent) -> Bool {
+        guard let cancelShortcut else {
+            return event.type == .keyDown && event.keyCode == 53 && !event.isARepeat
+        }
+        guard event.keyCode == cancelShortcut.keyCode else { return false }
+        if case let .modifier(key) = cancelShortcut.key {
+            return event.type == .flagsChanged && event.modifierFlags.contains(key.flag)
+        }
+        guard event.type == .keyDown, !event.isARepeat else { return false }
+
+        var modifiers = TriggerModifiers(event.modifierFlags)
+        if mode == .hold, isPhysicalTriggerDown {
+            // The user may still be holding the recording shortcut's modifiers.
+            let recordingModifiers: TriggerModifiers
+            if case let .modifier(key) = shortcut.key {
+                recordingModifiers = TriggerModifiers(key.flag)
+            } else {
+                recordingModifiers = shortcut.modifiers
+            }
+            modifiers.subtract(recordingModifiers.subtracting(cancelShortcut.modifiers))
+        }
+        return modifiers == cancelShortcut.modifiers
     }
 
     private func handleModifierEvent(_ event: NSEvent, key: TriggerKey) {

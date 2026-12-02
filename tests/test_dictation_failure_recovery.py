@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "WhisprStream/Sources/WhisprStream/WhisprStreamApp.swift"
 METHODS = (
     "startSpeechEngine", "launchSpeechEngine", "armSpeechEngineStartupTimeout",
-    "reloadASR", "beginDictation", "endDictation", "handle", "failSpeechEngine",
+    "reloadASR", "beginDictation", "cancelDictation", "endDictation", "handle", "failSpeechEngine",
     "completeSpeechEngineStartup", "presentReview", "cancelCursorContextResolution",
     "scheduleDismiss", "dismissNow", "startCursorContextResolution",
     "deliverPendingTranscriptIfReady", "deliverTranscript", "deliverFinalTranscript",
@@ -63,6 +63,7 @@ def recovery_runner(tmp_path_factory):
 @pytest.mark.parametrize("scenario", [
     "failures", "late-events", "retry", "launch-failure", "microphone-failure",
     "review-cancel", "review-restore", "review-insert", "review-fallback", "reload", "normal",
+    "escape-cancel",
     "retry-failure-dismiss", "clipboard-probe-waits", "clipboard-final-waits",
     "deferred-context-snapshot", "deferred-probe-cancelled",
     "background-startup", "record-during-startup", "release-during-startup",

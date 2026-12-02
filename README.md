@@ -88,7 +88,7 @@ Source builds use the prepared local development engine and show **Development e
 WHISPR_TEST_FIRST_RUN=1 WhisprStream.app/Contents/MacOS/WhisprStream
 ```
 
-Hold the Right Option key, speak, and release; the transcript is inserted into the active app. To choose another trigger, open **Settings → General → Recording shortcut** and record a modifier chord or F1–F24. Right Option remains the default.
+Hold the Right Option key, speak, and release; the transcript is inserted into the active app. To choose another trigger, open **Settings → General → Recording shortcut** and record a modifier chord or F1–F24. Right Option remains the default. Press Escape while recording or transcribing to discard the dictation. You can change this in **Settings → General → Cancel dictation shortcut**.
 
 ## Open source and model flexibility
 

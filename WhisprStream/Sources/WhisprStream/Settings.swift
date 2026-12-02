@@ -182,6 +182,15 @@ final class Settings: ObservableObject {
         }
     }
 
+    // A missing custom binding uses Escape.
+    @Published private(set) var cancelShortcut: TriggerShortcut? {
+        didSet {
+            guard cancelShortcut != oldValue else { return }
+            defaults.set(cancelShortcut.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.cancelShortcut)
+            onHotKeyConfigurationChange?()
+        }
+    }
+
     @Published var activationMode: ActivationMode {
         didSet {
             guard activationMode != oldValue else { return }
@@ -546,6 +555,7 @@ final class Settings: ObservableObject {
     private enum Keys {
         static let triggerKey = "triggerKey"
         static let triggerShortcut = "triggerShortcut.v1"
+        static let cancelShortcut = "cancelShortcut.v1"
         static let activationMode = "activationMode"
         static let autoInsert = "autoInsert"
         static let copyToClipboard = "copyToClipboard"
@@ -592,7 +602,12 @@ final class Settings: ObservableObject {
         let legacyShortcut = TriggerKey(
             rawValue: defaults.string(forKey: Keys.triggerKey) ?? ""
         ).map(TriggerShortcut.modifierOnly)
-        triggerShortcut = storedShortcut ?? legacyShortcut ?? .defaultValue
+        let recordingShortcut = storedShortcut ?? legacyShortcut ?? .defaultValue
+        triggerShortcut = recordingShortcut
+        cancelShortcut = defaults.data(forKey: Keys.cancelShortcut)
+            .flatMap { try? JSONDecoder().decode(TriggerShortcut.self, from: $0) }
+            .flatMap { TriggerShortcut.validated($0) }
+            .flatMap { $0.conflicts(with: recordingShortcut) ? nil : $0 }
         activationMode = ActivationMode(rawValue: defaults.string(forKey: Keys.activationMode) ?? "")
             ?? .hold
         autoInsert = defaults.object(forKey: Keys.autoInsert) as? Bool ?? true
@@ -735,6 +750,14 @@ final class Settings: ObservableObject {
             }) ?? .small
         }
         customModels.removeAll { $0 == forgotten }
+    }
+
+    func setCancelShortcut(_ shortcut: TriggerShortcut?) {
+        if let shortcut {
+            guard TriggerShortcut.validated(shortcut) != nil,
+                  !shortcut.conflicts(with: triggerShortcut) else { return }
+        }
+        cancelShortcut = shortcut
     }
 
     func resetTriggerShortcut() {

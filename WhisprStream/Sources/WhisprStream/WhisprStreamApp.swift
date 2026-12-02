@@ -498,7 +498,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hotkey == nil {
             hotkey = HotKeyMonitor(
                 shortcut: settings.triggerShortcut,
-                mode: settings.activationMode
+                mode: settings.activationMode,
+                cancelShortcut: settings.cancelShortcut
             )
         }
         hotkey.onStart = { [weak self] in
@@ -510,11 +511,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
         hotkey.onStop = { [weak self] in self?.endDictation() }
+        hotkey.onCancel = { [weak self] in self?.cancelDictation() }
         settings.onHotKeyConfigurationChange = { [weak self] in
             guard let self else { return }
             self.hotkey.rebind(
                 shortcut: self.settings.triggerShortcut,
-                mode: self.settings.activationMode
+                mode: self.settings.activationMode,
+                cancelShortcut: self.settings.cancelShortcut
             )
             self.refreshStatusMenu()
         }
@@ -645,19 +648,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reloadASR() {
         speechEngineGeneration &+= 1
         hotkey?.cancelActiveDictation()
-        if state.phase == .thinking {
+        if state.phase == .listening || state.phase == .thinking {
+            stopCapture()
+            state.stopDictationTimer()
+            state.finishTranscriptionWait()
+            state.level = 0
+            utteranceAudio.discard()
+            capturedUtterance = nil
             reviewPanel?.cancel()
             reviewPanel = nil
             reviewTarget = nil
-            cancelCursorContextResolution()
-            dismissNow()
-        }
-        // Reload in the background, reporting progress only in Settings.
-        if state.phase == .listening {
-            stopCapture()
-            state.stopDictationTimer()
-            state.level = 0
-            utteranceAudio.discard()
             cancelCursorContextResolution()
             dismissNow()
         }
@@ -973,6 +973,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             systemCapture.stop()
             capture.start()
         }
+    }
+
+    private func cancelDictation() {
+        guard state.phase == .listening || state.phase == .thinking,
+              reviewPanel == nil, !panel.isDismissing else { return }
+        // Stop the in-flight decode and fence any results already queued by
+        // the old sidecar before a new utterance can start.
+        reloadASR()
     }
 
     private func endDictation() {
