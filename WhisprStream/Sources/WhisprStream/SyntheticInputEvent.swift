@@ -12,6 +12,11 @@ enum SyntheticInputEvent {
     }
 
     static func wasGeneratedByWhisprStream(_ event: NSEvent) -> Bool {
-        event.cgEvent?.getIntegerValueField(.eventSourceUserData) == marker
+        guard let cgEvent = event.cgEvent else { return false }
+        return wasGeneratedByWhisprStream(cgEvent)
+    }
+
+    static func wasGeneratedByWhisprStream(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == marker
     }
 }

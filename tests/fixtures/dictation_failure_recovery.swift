@@ -51,10 +51,12 @@ final class SystemAudioCapture {
     func start() { starts += 1; capturing = true }
     func stop() { capturing = false }
 }
-final class SourceToggleKeyTap {
+final class DictationKeyTap {
     var onToggle: (() -> Void)?
     var isEnabled = false
-    func setEnabled(_ enabled: Bool) { isEnabled = enabled }
+    var onEscape: (() -> Bool)?
+    func start() {}
+    func setSourceToggleEnabled(_ enabled: Bool) { isEnabled = enabled }
 }
 final class HotKeyMonitor {
     var active = false
@@ -235,7 +237,7 @@ final class TrainingDataStore {
 
 final class Harness {
     static let speechEngineStartupTimeout: TimeInterval = 20
-    let capture = Capture(), systemCapture = SystemAudioCapture(), sourceToggleTap = SourceToggleKeyTap()
+    let capture = Capture(), systemCapture = SystemAudioCapture(), dictationKeyTap = DictationKeyTap()
     let state = State(), settings = Settings(), panel = Panel(), windows = Windows()
     let runtime = RuntimeManager.shared, updates = AppUpdateManager()
     let utteranceAudio = ReviewAudioBuffer()
@@ -425,7 +427,7 @@ case "microphone-failure":
     app.hotkey.active = true
     check(app.capture.failedStarts == 1 && !app.capture.capturing, "rejected microphone start leaves no capture running")
     app.panel.onPresent = {
-        check(!app.sourceToggleTap.isEnabled && !app.state.timerRunning && !app.hotkey.active,
+        check(!app.dictationKeyTap.isEnabled && !app.state.timerRunning && !app.hotkey.active,
               "failure HUD must follow source toggle, timer and key cleanup")
     }
     app.capture.onFailure?(InjectedFailure.failed)
@@ -520,14 +522,20 @@ case "escape-cancel":
         app.settings.captureCorrections = true
         let old = app.asr!
         let priorDeliveries = app.delivered
-        app.hotkey.onCancel?()
+        check(app.dictationKeyTap.onEscape?() == false, "idle Escape passes through")
         check(app.asr === old, "Escape while idle leaves the engine running")
         check(app.hotkey.onStart?() == true, "first dictation starts")
         app.hotkey.active = true
         app.capture.onBuffer?(Data([1, 2]), 0.5)
         if finalizeBeforeEscape { app.endDictation() }
 
-        app.hotkey.onCancel?()
+        app.settings.cancelShortcut = 1
+        check(app.dictationKeyTap.onEscape?() == false, "custom cancellation leaves Escape available")
+        app.settings.cancelShortcut = nil
+        app.settings.isCapturingTriggerShortcut = true
+        check(app.dictationKeyTap.onEscape?() == false, "the shortcut recorder keeps Escape")
+        app.settings.isCapturingTriggerShortcut = false
+        check(app.dictationKeyTap.onEscape?() == true, "Escape is consumed when dictation is canceled")
         check(!app.capture.capturing && !app.state.timerRunning && !app.hotkey.active, "Escape stops capture and resets the hotkey")
         check(!app.panel.isVisible && app.state.phase == .idle, "Escape dismisses the HUD")
         check(old.shutdowns == 1 && old.stops == (finalizeBeforeEscape ? 1 : 0), "Escape aborts the old sidecar")
@@ -643,31 +651,31 @@ case "system-audio":
     Permissions.isScreenCaptureGranted = true
     check(app.beginDictation(), "granted permission records system audio")
     app.hotkey.active = true
-    check(app.systemCapture.capturing && !app.capture.capturing && app.sourceToggleTap.isEnabled,
+    check(app.systemCapture.capturing && !app.capture.capturing && app.dictationKeyTap.isEnabled,
           "system audio source captures output only and arms the source toggle")
-    app.sourceToggleTap.onToggle?()
+    app.dictationKeyTap.onToggle?()
     check(app.settings.audioSource == .microphone && app.capture.capturing && !app.systemCapture.capturing,
           "toggle switches to the microphone mid-dictation")
     check(app.state.phase == .listening && service.begins == 1, "switching sources keeps the utterance")
-    app.sourceToggleTap.onToggle?()
+    app.dictationKeyTap.onToggle?()
     check(app.settings.audioSource == .systemAudio && app.systemCapture.capturing && !app.capture.capturing,
           "toggle switches back to system audio")
     app.systemCapture.onFailure?(InjectedFailure.failed)
     check(app.state.phase == .failed("System audio unavailable"), "system audio failure names its source")
-    check(!app.systemCapture.capturing && !app.sourceToggleTap.isEnabled && !app.hotkey.active,
+    check(!app.systemCapture.capturing && !app.dictationKeyTap.isEnabled && !app.hotkey.active,
           "system audio failure stops capture, disarms the toggle and releases the key")
     check(app.asr == nil && service.shutdowns == 1 && service.stops == 0, "system audio failure retires the utterance")
     // Without the permission, the toggle stays on the microphone and only says
     // where the grant lives: a prompt mid-sentence would steal focus.
     let mic = listeningApp()
     Permissions.isScreenCaptureGranted = false
-    mic.sourceToggleTap.onToggle?()
+    mic.dictationKeyTap.onToggle?()
     check(mic.settings.audioSource == .microphone && mic.capture.capturing && mic.systemCapture.starts == 0,
           "toggle without permission stays on the microphone")
     check(mic.state.phase == .listening && mic.state.notice != nil, "refused toggle keeps recording and explains")
     Permissions.isScreenCaptureGranted = true
     mic.endDictation()
-    check(!mic.sourceToggleTap.isEnabled && !mic.capture.capturing && !mic.systemCapture.capturing,
+    check(!mic.dictationKeyTap.isEnabled && !mic.capture.capturing && !mic.systemCapture.capturing,
           "release disarms the toggle and stops every source")
 case "correction-capture":
     let app = readyApp()

@@ -230,6 +230,25 @@ final class HotKeyMonitorTests: XCTestCase {
         XCTAssertEqual(tapStops, 1)
     }
 
+    func testEscapeTapConsumesOnlyAcceptedPressAndMatchingEvents() {
+        let tap = DictationKeyTap()
+        var canCancel = false
+        var requests = 0
+        tap.onEscape = { requests += 1; return canCancel }
+
+        XCTAssertFalse(tap.consumeEscape(type: .keyDown, isRepeat: false))
+        canCancel = true
+        XCTAssertFalse(tap.consumeEscape(type: .keyDown, isRepeat: true))
+        XCTAssertFalse(tap.consumeEscape(type: .keyUp, isRepeat: false))
+
+        XCTAssertTrue(tap.consumeEscape(type: .keyDown, isRepeat: false))
+        canCancel = false
+        XCTAssertTrue(tap.consumeEscape(type: .keyDown, isRepeat: true))
+        XCTAssertTrue(tap.consumeEscape(type: .keyUp, isRepeat: false))
+        XCTAssertFalse(tap.consumeEscape(type: .keyDown, isRepeat: false))
+        XCTAssertEqual(requests, 3)
+    }
+
     func testEscapeCancelIsSeparateFromTriggerRelease() throws {
         let monitor = HotKeyMonitor(shortcut: semicolonShortcut, mode: .hold)
         var stops = 0

@@ -1,31 +1,44 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// ⌥S during a live dictation switches between microphone and system audio.
-///
-/// A global NSEvent monitor can only observe, so ⌥S would still type "ß" into
-/// the editor being dictated into. An active CGEventTap swallows the chord
-/// instead. The tap is enabled only while dictation is live; the rest of the
-/// time it is disabled and adds nothing to normal typing.
-final class SourceToggleKeyTap {
+/// Consumes Escape when it cancels dictation and ⌥S while recording.
+final class DictationKeyTap {
     var onToggle: (() -> Void)?
+    var onEscape: (() -> Bool)?
 
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     /// The keyUp matching a swallowed keyDown must be swallowed too, even if
     /// Option was released first.
     private var isSwallowingKeyUp = false
+    private var isSwallowingEscape = false
+    private var isSourceToggleEnabled = false
 
     deinit {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
     }
 
-    func setEnabled(_ enabled: Bool) {
-        if enabled, tap == nil { install() }
-        guard let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: enabled)
+    func start() {
+        if tap == nil { install() }
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+
+    func setSourceToggleEnabled(_ enabled: Bool) {
+        isSourceToggleEnabled = enabled
+        if enabled { start() }
         if !enabled { isSwallowingKeyUp = false }
+    }
+
+    /// Consume the full press even if cancellation has already ended dictation.
+    func consumeEscape(type: CGEventType, isRepeat: Bool) -> Bool {
+        if type == .keyUp {
+            let consumed = isSwallowingEscape
+            isSwallowingEscape = false
+            return consumed
+        }
+        if !isRepeat { isSwallowingEscape = onEscape?() ?? false }
+        return isSwallowingEscape
     }
 
     private func install() {
@@ -37,12 +50,12 @@ final class SourceToggleKeyTap {
             eventsOfInterest: CGEventMask(mask),
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
-                let owner = Unmanaged<SourceToggleKeyTap>.fromOpaque(userInfo).takeUnretainedValue()
+                let owner = Unmanaged<DictationKeyTap>.fromOpaque(userInfo).takeUnretainedValue()
                 return owner.handle(type: type, event: event)
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else {
-            Log.write("source toggle key tap unavailable (Accessibility not granted?)")
+            Log.write("dictation key tap unavailable (Accessibility not granted?)")
             return
         }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
@@ -61,7 +74,12 @@ final class SourceToggleKeyTap {
         default:
             return Unmanaged.passUnretained(event)
         }
-        guard event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_S)
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        if keyCode == Int64(kVK_Escape), !SyntheticInputEvent.wasGeneratedByWhisprStream(event) {
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            return consumeEscape(type: type, isRepeat: isRepeat) ? nil : Unmanaged.passUnretained(event)
+        }
+        guard isSourceToggleEnabled, keyCode == Int64(kVK_ANSI_S)
         else { return Unmanaged.passUnretained(event) }
 
         if type == .keyUp {

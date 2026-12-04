@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let capture = AudioCapture()
     private let performanceMonitor = SystemPerformanceMonitor()
     private let systemCapture = SystemAudioCapture()
-    private let sourceToggleTap = SourceToggleKeyTap()
+    private let dictationKeyTap = DictationKeyTap()
     private var hotkey: HotKeyMonitor!
     private var asr: ASRService!
     private var dismissWork: DispatchWorkItem?
@@ -511,7 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
         hotkey.onStop = { [weak self] in self?.endDictation() }
-        hotkey.onCancel = { [weak self] in self?.cancelDictation() }
+        hotkey.onCancel = { [weak self] in _ = self?.cancelDictation() }
         settings.onHotKeyConfigurationChange = { [weak self] in
             guard let self else { return }
             self.hotkey.rebind(
@@ -550,7 +550,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.write("microphone capture stopped: \(error.localizedDescription)")
             self.failSpeechEngine("Microphone unavailable")
         }
-        sourceToggleTap.onToggle = { [weak self] in self?.toggleAudioSource() }
+        dictationKeyTap.onToggle = { [weak self] in self?.toggleAudioSource() }
+        dictationKeyTap.onEscape = { [weak self] in
+            guard let self, self.settings.cancelShortcut == nil,
+                  !self.settings.isCapturingTriggerShortcut else { return false }
+            return self.cancelDictation()
+        }
+        dictationKeyTap.start()
         systemCapture.onFailure = { [weak self] error in
             guard let self, self.state.phase == .listening else { return }
             Log.write("system audio capture stopped: \(error.localizedDescription)")
@@ -924,11 +930,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .microphone: capture.start()
         case .systemAudio: systemCapture.start()
         }
-        sourceToggleTap.setEnabled(true)
+        dictationKeyTap.setSourceToggleEnabled(true)
     }
 
     private func stopCapture() {
-        sourceToggleTap.setEnabled(false)
+        dictationKeyTap.setSourceToggleEnabled(false)
         capture.stop()
         systemCapture.stop()
     }
@@ -975,12 +981,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func cancelDictation() {
+    private func cancelDictation() -> Bool {
         guard state.phase == .listening || state.phase == .thinking,
-              reviewPanel == nil, !panel.isDismissing else { return }
+              reviewPanel == nil, !panel.isDismissing else { return false }
         // Stop the in-flight decode and fence any results already queued by
         // the old sidecar before a new utterance can start.
         reloadASR()
+        return true
     }
 
     private func endDictation() {
