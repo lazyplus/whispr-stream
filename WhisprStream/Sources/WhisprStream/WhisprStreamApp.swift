@@ -126,11 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var capturedUtterance: CapturedUtterance?
     private var correctionCapture: CorrectionCaptureSession?
-    /// Start-of-utterance timing, logged once per dictation: when the first
-    /// microphone buffer arrived and when the first preview became visible.
+    /// Start-of-utterance timing for the first captured buffer and preview.
     private var dictationStartedAt: Date?
-    private var loggedFirstBuffer = false
     private var loggedFirstPreview = false
+    private var consecutiveMicrophoneSignalBuffers = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The updater retains its rollback copy until this process proves that
@@ -531,20 +530,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CorrectionStore.shared.onChange = { [weak self] in self?.refreshLearnedContext() }
         settings.onModelChange = { [weak self] _ in self?.reloadASR() }
         settings.onShortUtteranceLanguageChange = { [weak self] _ in self?.reloadASR() }
-        let onBuffer: (Data, Float) -> Void = { [weak self] pcm, level in
+        let onBuffer: (Data, Float, AudioSource) -> Void = { [weak self] pcm, level, source in
+            guard !pcm.isEmpty else { return }
+            let receivedAt = Date()
             self?.asr?.sendAudio(pcm)
             self?.utteranceAudio.append(pcm)
             DispatchQueue.main.async {
-                guard let self, self.state.phase == .listening else { return }
-                if !self.loggedFirstBuffer, let started = self.dictationStartedAt {
-                    self.loggedFirstBuffer = true
-                    Log.write("first audio buffer \(Int(Date().timeIntervalSince(started) * 1000))ms after dictation start")
+                guard let self, self.state.phase == .listening, self.settings.audioSource == source,
+                      let started = self.dictationStartedAt, receivedAt >= started else { return }
+                if self.state.isOpeningAudioInput {
+                    // The meter uses sqrt(12 × RMS). A level of 0.08 is about
+                    // −65 dBFS. Require three 40 ms buffers to ignore startup pops.
+                    self.consecutiveMicrophoneSignalBuffers = level >= 0.08
+                        ? self.consecutiveMicrophoneSignalBuffers + 1 : 0
+                    if source == .systemAudio || self.consecutiveMicrophoneSignalBuffers >= 3 {
+                        self.state.isOpeningAudioInput = false
+                        Log.write("audio input ready \(Int(receivedAt.timeIntervalSince(started) * 1000))ms after dictation start")
+                        self.settings.playStart()
+                    }
                 }
                 self.state.level = self.state.level * 0.55 + CGFloat(level) * 0.45
             }
         }
-        capture.onBuffer = onBuffer
-        systemCapture.onBuffer = onBuffer
+        capture.onBuffer = { onBuffer($0, $1, .microphone) }
+        systemCapture.onBuffer = { onBuffer($0, $1, .systemAudio) }
         capture.onFailure = { [weak self] error in
             guard let self, self.state.phase == .listening else { return }
             Log.write("microphone capture stopped: \(error.localizedDescription)")
@@ -888,7 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         capturedUtterance = nil
         utteranceAudio.begin(retaining: settings.captureCorrections)
         dictationStartedAt = Date()
-        loggedFirstBuffer = false
+        consecutiveMicrophoneSignalBuffers = 0
         loggedFirstPreview = false
         cursorContextGeneration &+= 1
         resolvedPrecedingText = nil
@@ -902,11 +911,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         needsCursorSnapshotAfterDelivery = pendingTranscriptDeliveries > 0
         if !needsCursorSnapshotAfterDelivery { captureDictationCursorSnapshot() }
         state.reset()
+        state.isOpeningAudioInput = true
         state.phase = .listening
         state.startDictationTimer()
         panel.present()
 
-        settings.playStart()
         let shortLanguage = ShortUtteranceLanguageResolver.modelLanguage(
             for: settings.shortUtteranceLanguage
         )
@@ -969,6 +978,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.showNotice("Grant Screen & System Audio Recording in Settings → Permissions")
             return
         }
+        consecutiveMicrophoneSignalBuffers = 0
         settings.audioSource = next
         Log.write("audio source switched mid-dictation to \(next.rawValue)")
         switch next {

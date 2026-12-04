@@ -63,7 +63,7 @@ def recovery_runner(tmp_path_factory):
 @pytest.mark.parametrize("scenario", [
     "failures", "late-events", "retry", "launch-failure", "microphone-failure",
     "review-cancel", "review-restore", "review-insert", "review-fallback", "reload", "normal",
-    "escape-cancel",
+    "escape-cancel", "start-sound",
     "retry-failure-dismiss", "clipboard-probe-waits", "clipboard-final-waits",
     "deferred-context-snapshot", "deferred-probe-cancelled",
     "background-startup", "record-during-startup", "release-during-startup",

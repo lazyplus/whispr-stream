@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
     @Published var phase: Phase = .idle
     @Published var committed: String = ""
     @Published var tail: String = ""
+    @Published var isOpeningAudioInput = false
     @Published var level: CGFloat = 0        // 0...1 mic level, smoothed
     @Published var lastDurationMS: Int = 0
     @Published var lastAudioSecs: Double = 0
@@ -75,6 +76,7 @@ final class AppState: ObservableObject {
         tail = ""
         level = 0
         dictationElapsedSeconds = 0
+        isOpeningAudioInput = false
         isModelWaking = false
         finishTranscriptionWait()
         clearNotice()

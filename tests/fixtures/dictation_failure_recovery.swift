@@ -25,7 +25,8 @@ final class ASRService {
     func beginUtterance(shortUtteranceLanguage: String?) { begins += 1 }
     func stopUtterance() { stops += 1 }
     func setContext(_ terms: String) {}
-    func sendAudio(_ pcm: Data) {}
+    var audioBuffers = 0
+    func sendAudio(_ pcm: Data) { audioBuffers += 1 }
 }
 enum AudioSource: String { case microphone, systemAudio }
 enum Permissions { static var isScreenCaptureGranted = true }
@@ -76,6 +77,7 @@ final class State {
     var displayText: String { committed + tail }
     var notice: String?
     var isModelWaking = false
+    var isOpeningAudioInput = false
     var performanceCondition = SystemPerformanceCondition.normal
     func beginTranscriptionWait() { phase = .thinking }
     func finishTranscriptionWait() {}
@@ -100,7 +102,8 @@ final class Settings {
     var onLearningChange: (() -> Void)?
     var onModelChange: ((Model) -> Void)?
     var onShortUtteranceLanguageChange: ((String) -> Void)?
-    func playStart() {}
+    var startSounds = 0
+    func playStart() { startSounds += 1 }
     func playFeedback() {}
 }
 enum TranscriptFormatter {
@@ -242,7 +245,8 @@ final class Harness {
     let runtime = RuntimeManager.shared, updates = AppUpdateManager()
     let utteranceAudio = ReviewAudioBuffer()
     var capturedUtterance: CapturedUtterance?, correctionCapture: CorrectionCaptureSession?
-    var dictationStartedAt: Date?, loggedFirstBuffer = false, loggedFirstPreview = false
+    var dictationStartedAt: Date?, loggedFirstPreview = false
+    var consecutiveMicrophoneSignalBuffers = 0
     var asr: ASRService!, hotkey: HotKeyMonitor!
     var isASRReady = false, shouldShowFirstDictationCoach = false
     var hasResolvedPrecedingText = false, isResolvingPrecedingText = false
@@ -548,6 +552,40 @@ case "escape-cancel":
         app.asr.onEvent?(.final(text: "next", secs: 1, ms: 1, reviews: []))
         check(app.delivered == priorDeliveries + ["next"], "the next transcription is delivered")
     }
+case "start-sound":
+    let app = listeningApp()
+    check(app.state.isOpeningAudioInput && app.settings.startSounds == 0, "HUD and start sound wait for capture")
+    app.capture.onBuffer?(Data(), 0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    check(app.state.isOpeningAudioInput && app.settings.startSounds == 0, "an empty buffer does not mark audio ready")
+    app.capture.onBuffer?(Data([0, 0]), 0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    check(app.state.isOpeningAudioInput && app.settings.startSounds == 0, "zero-filled microphone audio does not mark input ready")
+    app.capture.onBuffer?(Data([1, 0]), 0.2)
+    app.capture.onBuffer?(Data([1, 0]), 0.2)
+    app.capture.onBuffer?(Data([1, 0]), 0.01)
+    app.capture.onBuffer?(Data([1, 0]), 0.2)
+    app.capture.onBuffer?(Data([1, 0]), 0.2)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    check(app.state.isOpeningAudioInput && app.settings.startSounds == 0, "intermittent signal does not mark input ready")
+    check(app.asr.audioBuffers == 6, "audio is forwarded before the readiness cue")
+    app.capture.onBuffer?(Data([1, 0]), 0.2)
+    app.capture.onBuffer?(Data([1, 0]), 0.2)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    check(!app.state.isOpeningAudioInput && app.settings.startSounds == 1, "three consecutive signal buffers cue once")
+
+    app.hotkey.onCancel?()
+    check(app.beginDictation(), "another dictation can start")
+    app.capture.onBuffer?(Data([1, 0]), 0.01)
+    app.endDictation()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    check(app.settings.startSounds == 1, "queued buffers cannot cue after recording ends")
+    let system = readyApp()
+    system.settings.audioSource = .systemAudio
+    check(system.beginDictation(), "system audio dictation can start")
+    system.systemCapture.onBuffer?(Data([0, 0]), 0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    check(!system.state.isOpeningAudioInput && system.settings.startSounds == 1, "system audio can start in silence")
 case "normal":
     let app = listeningApp()
     let service = app.asr!

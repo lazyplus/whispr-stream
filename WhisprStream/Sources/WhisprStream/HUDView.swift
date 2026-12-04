@@ -90,6 +90,7 @@ struct HUDView: View {
         // line and the capsule's width with no phase or text change to ride
         // on; without its own driver the swap snapped.
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: state.isModelWaking)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: state.isOpeningAudioInput)
         .animation(.easeInOut(duration: 0.2), value: state.isApproachingDictationLimit)
         .animation(.easeInOut(duration: 0.2), value: state.notice)
         .animation(.easeInOut(duration: 0.2), value: showsPerformanceNotice)
@@ -210,6 +211,9 @@ struct HUDView: View {
         switch state.phase {
         case .thinking: return "Transcribing…"
         case .failed(let message): return message
+        case .listening where state.isOpeningAudioInput:
+            if settings.audioSource == .systemAudio { return "Opening system audio…" }
+            return state.dictationElapsedSeconds >= 3 ? "No microphone signal yet" : "Opening microphone…"
         case .listening where state.isModelWaking:
             // Not an error: the words arrive once the model is back in memory.
             return "Waking up the speech model…"
