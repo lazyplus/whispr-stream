@@ -63,9 +63,13 @@ final class SystemAudioCapture: NSObject {
         }
     }
 
-    func stop() {
+    func stop(onDrained: (() -> Void)? = nil) {
         generation &+= 1
         stopStream()
+        // A callback that already accepted a sample can still be converting it.
+        if let onDrained {
+            callbackQueue.async { onDrained() }
+        }
     }
 
     @MainActor

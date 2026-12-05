@@ -107,12 +107,13 @@ final class AudioCapture {
         }
     }
 
-    func stop() {
+    func stop(onDrained: (() -> Void)? = nil) {
         controlQueue.async { [self] in
             isCapturing = false
             recoveryWork?.cancel()
             recoveryWork = nil
             stopCurrentQueue()
+            onDrained?()
         }
     }
 

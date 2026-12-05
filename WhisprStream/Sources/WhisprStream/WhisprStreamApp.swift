@@ -1002,7 +1002,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func endDictation() {
         guard state.phase == .listening else { return }
-        stopCapture()
+        dictationKeyTap.setSourceToggleEnabled(false)
+        let engineGeneration = speechEngineGeneration
+        // Keep a short microphone tail when the key is released on the last
+        // syllable. System audio stops accepting new samples immediately.
+        let releaseGrace: DispatchTimeInterval = settings.audioSource == .microphone
+            ? .milliseconds(160) : .milliseconds(0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + releaseGrace) { [weak self] in
+            guard let self, self.speechEngineGeneration == engineGeneration,
+                  self.state.phase == .thinking else { return }
+            let drain = DispatchGroup()
+            drain.enter()
+            self.capture.stop { drain.leave() }
+            drain.enter()
+            self.systemCapture.stop { drain.leave() }
+            drain.notify(queue: .main) { [weak self] in
+                guard let self, self.speechEngineGeneration == engineGeneration,
+                      self.state.phase == .thinking else { return }
+                // Audio callbacks have submitted their PCM to the serial ASR
+                // writer. Queue the stop command after those writes.
+                self.asr.stopUtterance()
+            }
+        }
         state.stopDictationTimer()
         state.level = 0
         state.beginTranscriptionWait()
@@ -1012,7 +1033,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            !isResolvingPrecedingText {
             startCursorContextResolution(allowWhilePhysicalModifiersPressed: false)
         }
-        asr.stopUtterance()
     }
 
     private func handle(_ event: ASRService.Event) {
