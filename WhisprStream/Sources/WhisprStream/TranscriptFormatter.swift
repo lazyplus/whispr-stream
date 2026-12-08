@@ -42,9 +42,45 @@ enum TranscriptFormatter {
         return needsSeparator(between: precedingText, and: text) ? " " + text : text
     }
 
+    /// Drops trailing characters that render as nothing. Google Docs exposes
+    /// an empty paragraph to Accessibility as a single invisible placeholder,
+    /// which would otherwise read as a word before the cursor and earn a
+    /// leading space. Newlines and other whitespace are kept: they carry
+    /// line-start meaning of their own.
+    static func visibleContext(_ precedingText: String) -> Substring {
+        var end = precedingText.endIndex
+        while end > precedingText.startIndex {
+            let previous = precedingText.index(before: end)
+            guard isInvisible(precedingText[previous]) else { break }
+            end = previous
+        }
+        return precedingText[..<end]
+    }
+
+    /// Format and non-whitespace control characters, plus the object
+    /// replacement character Chromium uses for embedded objects.
+    static func isInvisible(_ character: Character) -> Bool {
+        guard !character.isWhitespace else { return false }
+        return character.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .format, .control: return true
+            default: return scalar.value == 0xFFFC
+            }
+        }
+    }
+
+    /// Codepoints of the last character before the cursor, for logs that must
+    /// not record the user's text, e.g. `U+200B`, `U+000A`, or `none`.
+    static func lastCharacterCodepoints(_ precedingText: String) -> String {
+        guard let last = precedingText.last else { return "none" }
+        return last.unicodeScalars
+            .map { String(format: "U+%04X", $0.value) }
+            .joined(separator: ",")
+    }
+
     /// Whether a space belongs between `precedingText` and `text`.
     static func needsSeparator(between precedingText: String, and text: String) -> Bool {
-        guard let last = precedingText.last, let first = text.first else { return false }
+        guard let last = visibleContext(precedingText).last, let first = text.first else { return false }
         if last.isWhitespace || first.isWhitespace { return false }
         if isCJK(last) || isCJK(first) { return false }
         if attachesToNext.contains(last) || attachesToPrevious.contains(first) { return false }
@@ -98,7 +134,8 @@ enum TranscriptFormatter {
         return result
     }
 
-    private static func isContinuation(_ precedingText: String) -> Bool {
+    private static func isContinuation(_ fullPrecedingText: String) -> Bool {
+        let precedingText = visibleContext(fullPrecedingText)
         var end = precedingText.endIndex
 
         while end > precedingText.startIndex {
