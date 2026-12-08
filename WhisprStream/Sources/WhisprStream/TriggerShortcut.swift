@@ -210,6 +210,7 @@ enum TriggerShortcutValidationError: LocalizedError, Equatable {
     case escapeIsReserved
     case unsupportedKey
     case invalidStoredShortcut
+    case duplicateRecordingShortcut
     case conflictsWithOtherShortcut
 
     var errorDescription: String? {
@@ -222,6 +223,8 @@ enum TriggerShortcutValidationError: LocalizedError, Equatable {
             return "That key cannot be used as a recording shortcut."
         case .invalidStoredShortcut:
             return "That saved shortcut is no longer valid."
+        case .duplicateRecordingShortcut:
+            return "That recording shortcut is already assigned."
         case .conflictsWithOtherShortcut:
             return "Choose different shortcuts for recording and canceling dictation."
         }

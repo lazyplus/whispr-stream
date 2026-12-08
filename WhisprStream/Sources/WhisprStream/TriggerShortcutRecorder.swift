@@ -72,16 +72,26 @@ private struct TriggerShortcutCaptureView: NSViewRepresentable {
 struct TriggerShortcutRecorderSheet: View {
     @ObservedObject var settings: Settings
     var isCancellation = false
+    var recordingIndex: Int? = 0
     @Environment(\.dismiss) private var dismiss
     @State private var candidate: TriggerShortcut?
     @State private var validationError: TriggerShortcutValidationError?
 
     private var current: TriggerShortcut? {
-        isCancellation ? settings.cancelShortcut : settings.triggerShortcut
+        if isCancellation { return settings.cancelShortcut }
+        guard let recordingIndex, settings.triggerShortcuts.indices.contains(recordingIndex) else { return nil }
+        return settings.triggerShortcuts[recordingIndex]
     }
 
-    private var other: TriggerShortcut? {
-        isCancellation ? settings.triggerShortcut : settings.cancelShortcut
+    private func conflict(for shortcut: TriggerShortcut) -> TriggerShortcutValidationError? {
+        if isCancellation {
+            return settings.recordingShortcutConflicts(with: shortcut) ? .conflictsWithOtherShortcut : nil
+        }
+        if shortcut.conflicts(with: settings.cancelShortcut) { return .conflictsWithOtherShortcut }
+        if settings.recordingShortcutConflicts(with: shortcut, excluding: recordingIndex) {
+            return .duplicateRecordingShortcut
+        }
+        return nil
     }
 
     var body: some View {
@@ -95,12 +105,14 @@ struct TriggerShortcutRecorderSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("CURRENT")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
-                shortcutCard(current)
+            if isCancellation || current != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("CURRENT")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                    shortcutCard(current)
+                }
             }
 
             ZStack {
@@ -132,7 +144,7 @@ struct TriggerShortcutRecorderSheet: View {
                     .font(.callout)
                     .foregroundStyle(.red)
             } else {
-                Text("Escape cancels recording. The current shortcut stays active until you save.")
+                Text("Press Escape to close without saving.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -141,14 +153,11 @@ struct TriggerShortcutRecorderSheet: View {
                 onCandidate: { result in
                     switch result {
                     case let .success(shortcut):
-                        if shortcut.conflicts(with: other) {
-                            candidate = nil
-                            validationError = .conflictsWithOtherShortcut
-                        } else {
-                            candidate = shortcut
-                            validationError = nil
-                        }
+                        let error = conflict(for: shortcut)
+                        candidate = error == nil ? shortcut : nil
+                        validationError = error
                     case let .failure(error):
+                        candidate = nil
                         validationError = error
                     }
                 },
@@ -193,14 +202,14 @@ struct TriggerShortcutRecorderSheet: View {
 
     private func save() {
         guard let candidate else { return }
-        guard !candidate.conflicts(with: other) else {
-            validationError = .conflictsWithOtherShortcut
+        if let error = conflict(for: candidate) {
+            validationError = error
             return
         }
         if isCancellation {
             settings.setCancelShortcut(candidate)
         } else {
-            settings.triggerShortcut = candidate
+            guard settings.saveTriggerShortcut(candidate, at: recordingIndex) else { return }
         }
         dismiss()
     }
@@ -211,9 +220,12 @@ struct TriggerShortcutEditor: View {
     @ObservedObject var settings: Settings
     var compact: Bool = false
     var isCancellation = false
+    var recordingIndex = 0
 
     private var shortcut: TriggerShortcut? {
-        isCancellation ? settings.cancelShortcut : settings.triggerShortcut
+        if isCancellation { return settings.cancelShortcut }
+        guard settings.triggerShortcuts.indices.contains(recordingIndex) else { return nil }
+        return settings.triggerShortcuts[recordingIndex]
     }
 
     private var label: String { isCancellation ? "Cancel dictation shortcut" : "Recording shortcut" }
@@ -222,6 +234,7 @@ struct TriggerShortcutEditor: View {
         if isCancellation { return shortcut != nil }
         return settings.triggerShortcut != .defaultValue
             && !TriggerShortcut.defaultValue.conflicts(with: settings.cancelShortcut)
+            && !settings.recordingShortcutConflicts(with: .defaultValue, excluding: 0)
     }
     @State private var isShowingRecorder = false
 
@@ -250,7 +263,7 @@ struct TriggerShortcutEditor: View {
                 isShowingRecorder = true
             }
 
-            if !compact {
+            if !compact && (isCancellation || recordingIndex == 0) {
                 Button(isCancellation ? "Reset to Escape" : "Reset to Default") {
                     if isCancellation {
                         settings.setCancelShortcut(nil)
@@ -260,10 +273,40 @@ struct TriggerShortcutEditor: View {
                 }
                 .disabled(!canReset)
             }
+
+            if !compact && !isCancellation && settings.triggerShortcuts.count > 1 {
+                Button {
+                    settings.removeTriggerShortcut(at: recordingIndex)
+                } label: {
+                    Image(systemName: "minus.circle")
+                }
+                .accessibilityLabel("Remove \(shortcut?.spokenDisplay ?? label)")
+                .help("Remove recording shortcut")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $isShowingRecorder) {
-            TriggerShortcutRecorderSheet(settings: settings, isCancellation: isCancellation)
+            TriggerShortcutRecorderSheet(
+                settings: settings, isCancellation: isCancellation, recordingIndex: recordingIndex
+            )
+        }
+    }
+}
+
+/// Recording bindings in General settings, with the first also used in onboarding.
+struct RecordingShortcutsEditor: View {
+    @ObservedObject var settings: Settings
+    @State private var isAddingShortcut = false
+
+    var body: some View {
+        ForEach(settings.triggerShortcuts.indices, id: \.self) { index in
+            TriggerShortcutEditor(settings: settings, recordingIndex: index)
+        }
+        Button("Add Recording Shortcut…") {
+            isAddingShortcut = true
+        }
+        .sheet(isPresented: $isAddingShortcut) {
+            TriggerShortcutRecorderSheet(settings: settings, recordingIndex: nil)
         }
     }
 }

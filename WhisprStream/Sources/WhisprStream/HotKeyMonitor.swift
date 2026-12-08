@@ -1,18 +1,20 @@
 import AppKit
+import IOKit.hidsystem
 
-/// Watches a modifier-only shortcut or a recorded key chord globally.
+/// Watches configured modifier-only shortcuts and key chords globally.
 ///
 /// Modifier-only presets arrive as `.flagsChanged`; ordinary chords and
 /// function keys arrive as `.keyDown`/`.keyUp`. The monitor keeps those input
 /// paths separate but feeds both into the same activation state machine.
 final class HotKeyMonitor {
-    private var shortcut: TriggerShortcut
+    private var shortcuts: [TriggerShortcut]
     private var mode: ActivationMode
     private var cancelShortcut: TriggerShortcut?
 
     private var globalMonitor: Any?
     private var localMonitor: Any?
-    private var isPhysicalTriggerDown = false
+    private var pressedShortcuts: Set<TriggerShortcut> = []
+    private var holdOwner: TriggerShortcut?
     private var isActive = false
     private var isSuspended = false
 
@@ -25,10 +27,14 @@ final class HotKeyMonitor {
     /// Escape can also cancel while the app is waiting for the final result.
     var onCancel: (() -> Void)?
 
-    init(shortcut: TriggerShortcut, mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
-        self.shortcut = shortcut
+    init(shortcuts: [TriggerShortcut], mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
+        self.shortcuts = shortcuts
         self.mode = mode
         self.cancelShortcut = cancelShortcut
+    }
+
+    convenience init(shortcut: TriggerShortcut, mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
+        self.init(shortcuts: [shortcut], mode: mode, cancelShortcut: cancelShortcut)
     }
 
     /// Backwards-compatible construction for callers/tests that still name a
@@ -54,7 +60,8 @@ final class HotKeyMonitor {
 
     func stop() {
         removeMonitors()
-        isPhysicalTriggerDown = false
+        pressedShortcuts.removeAll()
+        holdOwner = nil
         isActive = false
     }
 
@@ -62,12 +69,17 @@ final class HotKeyMonitor {
     /// recording, then installs the new configuration unless capture is
     /// currently suspended for the local recorder.
     func rebind(shortcut: TriggerShortcut, mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
+        rebind(shortcuts: [shortcut], mode: mode, cancelShortcut: cancelShortcut)
+    }
+
+    func rebind(shortcuts: [TriggerShortcut], mode: ActivationMode, cancelShortcut: TriggerShortcut? = nil) {
         if isActive {
             isActive = false
             onStop?()
         }
-        isPhysicalTriggerDown = false
-        self.shortcut = shortcut
+        pressedShortcuts.removeAll()
+        holdOwner = nil
+        self.shortcuts = shortcuts
         self.mode = mode
         self.cancelShortcut = cancelShortcut
         guard !isSuspended else { return }
@@ -84,13 +96,15 @@ final class HotKeyMonitor {
             onStop?()
         }
         removeMonitors()
-        isPhysicalTriggerDown = false
+        pressedShortcuts.removeAll()
+        holdOwner = nil
     }
 
     func resume() {
         guard isSuspended else { return }
         isSuspended = false
-        isPhysicalTriggerDown = false
+        pressedShortcuts.removeAll()
+        holdOwner = nil
         start()
     }
 
@@ -113,6 +127,7 @@ final class HotKeyMonitor {
     /// stale stop.
     func cancelActiveDictation() {
         isActive = false
+        holdOwner = nil
     }
 
     /// Internal so both event paths can be exercised without installing global
@@ -126,11 +141,17 @@ final class HotKeyMonitor {
             return
         }
 
-        switch shortcut.key {
-        case let .modifier(key):
-            handleModifierEvent(event, key: key)
-        default:
-            handleChordEvent(event)
+        for shortcut in shortcuts {
+            if case let .modifier(key) = shortcut.key {
+                guard event.type == .flagsChanged, event.keyCode == key.keyCode else { continue }
+                if isModifierDown(key, in: event) {
+                    press(shortcut)
+                } else {
+                    release(shortcut)
+                }
+            } else {
+                handleChordEvent(event, shortcut: shortcut)
+            }
         }
     }
 
@@ -140,12 +161,18 @@ final class HotKeyMonitor {
         }
         guard event.keyCode == cancelShortcut.keyCode else { return false }
         if case let .modifier(key) = cancelShortcut.key {
-            return event.type == .flagsChanged && event.modifierFlags.contains(key.flag)
+            return event.type == .flagsChanged && isModifierDown(key, in: event)
         }
         guard event.type == .keyDown, !event.isARepeat else { return false }
 
-        var modifiers = TriggerModifiers(event.modifierFlags)
-        if mode == .hold, isPhysicalTriggerDown {
+        let modifiers = TriggerModifiers(event.modifierFlags)
+        if modifiers == cancelShortcut.modifiers { return true }
+        if let shortcut = holdOwner {
+            // A separately configured recording chord takes precedence over
+            // a cancel shortcut that only matches after stripping modifiers.
+            guard !shortcuts.contains(where: {
+                $0.keyCode == event.keyCode && $0.modifiers == modifiers
+            }) else { return false }
             // The user may still be holding the recording shortcut's modifiers.
             let recordingModifiers: TriggerModifiers
             if case let .modifier(key) = shortcut.key {
@@ -153,61 +180,61 @@ final class HotKeyMonitor {
             } else {
                 recordingModifiers = shortcut.modifiers
             }
-            modifiers.subtract(recordingModifiers.subtracting(cancelShortcut.modifiers))
+            return modifiers.subtracting(recordingModifiers.subtracting(cancelShortcut.modifiers))
+                == cancelShortcut.modifiers
         }
-        return modifiers == cancelShortcut.modifiers
+        return false
     }
 
-    private func handleModifierEvent(_ event: NSEvent, key: TriggerKey) {
-        guard event.type == .flagsChanged, event.keyCode == key.keyCode else { return }
-        let down = event.modifierFlags.contains(key.flag)
-        guard down != isPhysicalTriggerDown else { return } // ignore repeats
-        isPhysicalTriggerDown = down
-
-        if down {
-            handlePressEdge()
-        } else {
-            handleReleaseEdge()
+    private func isModifierDown(_ key: TriggerKey, in event: NSEvent) -> Bool {
+        // AppKit's device-independent flags combine both sides. Hardware
+        // events also carry side-specific bits in the low word.
+        let side: Int32
+        let opposite: Int32
+        switch key {
+        case .leftOption: (side, opposite) = (NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK)
+        case .rightOption: (side, opposite) = (NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK)
+        case .rightCommand: (side, opposite) = (NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK)
+        case .rightControl: (side, opposite) = (NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK)
+        case .function: return event.modifierFlags.contains(key.flag)
         }
+        let flags = event.modifierFlags.rawValue
+        return flags & UInt(side | opposite) != 0
+            ? flags & UInt(side) != 0
+            : event.modifierFlags.contains(key.flag)
     }
 
-    private func handleChordEvent(_ event: NSEvent) {
+    private func handleChordEvent(_ event: NSEvent, shortcut: TriggerShortcut) {
         switch event.type {
         case .keyDown:
-            guard event.keyCode == shortcut.keyCode,
-                  !event.isARepeat,
-                  TriggerModifiers(event.modifierFlags) == shortcut.modifiers,
-                  !isPhysicalTriggerDown else { return }
-            isPhysicalTriggerDown = true
-            handlePressEdge()
+            guard event.keyCode == shortcut.keyCode, !event.isARepeat,
+                  TriggerModifiers(event.modifierFlags) == shortcut.modifiers else { return }
+            press(shortcut)
 
         case .keyUp:
-            guard event.keyCode == shortcut.keyCode, isPhysicalTriggerDown else { return }
-            isPhysicalTriggerDown = false
-            handleReleaseEdge()
+            guard event.keyCode == shortcut.keyCode else { return }
+            release(shortcut)
 
         case .flagsChanged:
-            // A user can release Control/Option/Shift before releasing the
-            // primary key. Stop a hold immediately, but do not react to an
-            // unrelated extra modifier pressed after the chord began.
-            guard mode == .hold,
-                  isPhysicalTriggerDown,
-                  !shortcut.modifiers.isEmpty,
+            // Releasing a required modifier ends a hold even when the
+            // primary key is still down.
+            guard mode == .hold, !shortcut.modifiers.isEmpty,
                   !TriggerModifiers(event.modifierFlags).isSuperset(of: shortcut.modifiers)
             else { return }
-            isPhysicalTriggerDown = false
-            handleReleaseEdge()
+            release(shortcut)
 
         default:
             break
         }
     }
 
-    private func handlePressEdge() {
+    private func press(_ shortcut: TriggerShortcut) {
+        guard pressedShortcuts.insert(shortcut).inserted else { return }
         switch mode {
         case .hold:
-            guard !isActive else { return }
-            isActive = onStart?() ?? false
+            guard !isActive, onStart?() == true else { return }
+            isActive = true
+            holdOwner = shortcut
 
         case .tap:
             if isActive {
@@ -219,8 +246,9 @@ final class HotKeyMonitor {
         }
     }
 
-    private func handleReleaseEdge() {
-        guard mode == .hold, isActive else { return }
+    private func release(_ shortcut: TriggerShortcut) {
+        guard pressedShortcuts.remove(shortcut) != nil, holdOwner == shortcut else { return }
+        holdOwner = nil
         isActive = false
         onStop?()
     }

@@ -174,12 +174,17 @@ enum AudioSource: String, CaseIterable, Identifiable {
 final class Settings: ObservableObject {
     static let shared = Settings()
 
-    @Published var triggerShortcut: TriggerShortcut {
+    @Published private(set) var triggerShortcuts: [TriggerShortcut] {
         didSet {
-            guard triggerShortcut != oldValue else { return }
+            guard triggerShortcuts != oldValue else { return }
             persistTriggerShortcut()
             onHotKeyConfigurationChange?()
         }
+    }
+
+    var triggerShortcut: TriggerShortcut {
+        get { triggerShortcuts[0] }
+        set { _ = saveTriggerShortcut(newValue, at: 0) }
     }
 
     // A missing custom binding uses Escape.
@@ -555,6 +560,7 @@ final class Settings: ObservableObject {
     private enum Keys {
         static let triggerKey = "triggerKey"
         static let triggerShortcut = "triggerShortcut.v1"
+        static let triggerShortcuts = "triggerShortcuts.v1"
         static let cancelShortcut = "cancelShortcut.v1"
         static let activationMode = "activationMode"
         static let autoInsert = "autoInsert"
@@ -603,11 +609,22 @@ final class Settings: ObservableObject {
             rawValue: defaults.string(forKey: Keys.triggerKey) ?? ""
         ).map(TriggerShortcut.modifierOnly)
         let recordingShortcut = storedShortcut ?? legacyShortcut ?? .defaultValue
-        triggerShortcut = recordingShortcut
+        let savedShortcuts = defaults.data(forKey: Keys.triggerShortcuts)
+            .flatMap { try? JSONDecoder().decode([TriggerShortcut].self, from: $0) } ?? []
+        var validShortcuts: [TriggerShortcut] = []
+        for shortcut in savedShortcuts {
+            guard TriggerShortcut.validated(shortcut) != nil,
+                  !validShortcuts.contains(where: { shortcut.conflicts(with: $0) }) else { continue }
+            validShortcuts.append(shortcut)
+        }
+        let recordingShortcuts = validShortcuts.isEmpty ? [recordingShortcut] : validShortcuts
+        triggerShortcuts = recordingShortcuts
         cancelShortcut = defaults.data(forKey: Keys.cancelShortcut)
             .flatMap { try? JSONDecoder().decode(TriggerShortcut.self, from: $0) }
             .flatMap { TriggerShortcut.validated($0) }
-            .flatMap { $0.conflicts(with: recordingShortcut) ? nil : $0 }
+            .flatMap { cancel in
+                recordingShortcuts.contains(where: { cancel.conflicts(with: $0) }) ? nil : cancel
+            }
         activationMode = ActivationMode(rawValue: defaults.string(forKey: Keys.activationMode) ?? "")
             ?? .hold
         autoInsert = defaults.object(forKey: Keys.autoInsert) as? Bool ?? true
@@ -755,9 +772,35 @@ final class Settings: ObservableObject {
     func setCancelShortcut(_ shortcut: TriggerShortcut?) {
         if let shortcut {
             guard TriggerShortcut.validated(shortcut) != nil,
-                  !shortcut.conflicts(with: triggerShortcut) else { return }
+                  !recordingShortcutConflicts(with: shortcut) else { return }
         }
         cancelShortcut = shortcut
+    }
+
+    func recordingShortcutConflicts(with shortcut: TriggerShortcut, excluding index: Int? = nil) -> Bool {
+        triggerShortcuts.enumerated().contains { offset, saved in
+            offset != index && shortcut.conflicts(with: saved)
+        }
+    }
+
+    @discardableResult
+    func saveTriggerShortcut(_ shortcut: TriggerShortcut, at index: Int?) -> Bool {
+        guard TriggerShortcut.validated(shortcut) != nil,
+              !shortcut.conflicts(with: cancelShortcut),
+              !recordingShortcutConflicts(with: shortcut, excluding: index) else { return false }
+
+        if let index {
+            guard triggerShortcuts.indices.contains(index) else { return false }
+            triggerShortcuts[index] = shortcut
+        } else {
+            triggerShortcuts.append(shortcut)
+        }
+        return true
+    }
+
+    func removeTriggerShortcut(at index: Int) {
+        guard triggerShortcuts.count > 1, triggerShortcuts.indices.contains(index) else { return }
+        triggerShortcuts.remove(at: index)
     }
 
     func resetTriggerShortcut() {
@@ -780,11 +823,14 @@ final class Settings: ObservableObject {
     }
 
     private func persistTriggerShortcut() {
-        guard let data = try? JSONEncoder().encode(triggerShortcut) else {
+        let encoder = JSONEncoder()
+        guard let data = try? encoder.encode(triggerShortcuts),
+              let primary = try? encoder.encode(triggerShortcut) else {
             Log.write("trigger shortcut save failed")
             return
         }
-        defaults.set(data, forKey: Keys.triggerShortcut)
+        defaults.set(data, forKey: Keys.triggerShortcuts)
+        defaults.set(primary, forKey: Keys.triggerShortcut)
     }
 
     private func persistCustomModels() {

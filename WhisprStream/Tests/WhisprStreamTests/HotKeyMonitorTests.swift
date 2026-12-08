@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.hidsystem
 import XCTest
 @testable import WhisprStream
 
@@ -498,6 +499,97 @@ final class HotKeyMonitorTests: XCTestCase {
         ))
         XCTAssertEqual(starts, 2)
         XCTAssertEqual(stops, 2)
+    }
+
+    func testHoldReleaseBelongsToStartingChord() throws {
+        let alternate = TriggerShortcut(keyCode: 111, modifiers: [.control], key: .function(number: 12))
+        let monitor = HotKeyMonitor(shortcuts: [semicolonShortcut, alternate], mode: .hold)
+        var starts = 0
+        var stops = 0
+        monitor.onStart = { starts += 1; return true }
+        monitor.onStop = { stops += 1 }
+
+        let modifiers: NSEvent.ModifierFlags = [.control, .option, .shift]
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: modifiers))
+        monitor.handle(try modifierFlagsEvent(modifiers: [.control], keyCode: 56))
+        XCTAssertEqual(stops, 1)
+
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: [.control], keyCode: alternate.keyCode))
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: [.control]))
+        XCTAssertEqual(starts, 2)
+        XCTAssertEqual(stops, 1)
+
+        // Press and release the other binding while the alternate owns the hold.
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: modifiers))
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: modifiers))
+        XCTAssertEqual(starts, 2)
+        XCTAssertEqual(stops, 1)
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: [.control], keyCode: alternate.keyCode))
+        XCTAssertEqual(stops, 2)
+    }
+
+    func testReleasingRightOptionWhileLeftOptionIsDownEndsItsHold() throws {
+        let right = TriggerShortcut.modifierOnly(.rightOption)
+        let left = TriggerShortcut.modifierOnly(.leftOption)
+        let monitor = HotKeyMonitor(shortcuts: [right, left], mode: .hold)
+        var starts = 0
+        var stops = 0
+        monitor.onStart = { starts += 1; return true }
+        monitor.onStop = { stops += 1 }
+
+        let rightSide = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICERALTKEYMASK))
+        let leftSide = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELALTKEYMASK))
+        monitor.handle(try modifierFlagsEvent(modifiers: [.option, rightSide], keyCode: right.keyCode))
+        monitor.handle(try modifierFlagsEvent(modifiers: [.option, rightSide, leftSide], keyCode: left.keyCode))
+        monitor.handle(try modifierFlagsEvent(modifiers: [.option, leftSide], keyCode: right.keyCode))
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(stops, 1)
+
+        monitor.handle(try modifierFlagsEvent(modifiers: [], keyCode: left.keyCode))
+        monitor.handle(try modifierFlagsEvent(modifiers: [.option, leftSide], keyCode: left.keyCode))
+        XCTAssertEqual(starts, 2)
+    }
+
+    func testAlternateRecordingChordDoesNotBecomeCancelWhileHolding() throws {
+        let alternate = TriggerShortcut(keyCode: 111, modifiers: [.option], key: .function(number: 12))
+        let cancel = TriggerShortcut(keyCode: 111, modifiers: [], key: .function(number: 12))
+        let monitor = HotKeyMonitor(
+            shortcuts: [.modifierOnly(.rightOption), alternate], mode: .hold, cancelShortcut: cancel
+        )
+        var stops = 0
+        var cancels = 0
+        monitor.onStart = { true }
+        monitor.onStop = { stops += 1 }
+        monitor.onCancel = { cancels += 1 }
+
+        monitor.handle(try optionEvent(isDown: true))
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: [.option], keyCode: alternate.keyCode))
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: [.option], keyCode: alternate.keyCode))
+        XCTAssertEqual(stops, 0)
+        XCTAssertEqual(cancels, 0)
+
+        monitor.handle(try optionEvent(isDown: false))
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: [], keyCode: cancel.keyCode))
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(cancels, 1)
+    }
+
+    func testTapCanStartWithOneShortcutAndStopWithAnother() throws {
+        let alternate = TriggerShortcut(keyCode: 111, modifiers: [], key: .function(number: 12))
+        let monitor = HotKeyMonitor(shortcuts: [.modifierOnly(.rightOption), alternate], mode: .tap)
+        var starts = 0
+        var stops = 0
+        monitor.onStart = { starts += 1; return true }
+        monitor.onStop = { stops += 1 }
+
+        monitor.handle(try optionEvent(isDown: true))
+        monitor.handle(try optionEvent(isDown: false))
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: [], keyCode: alternate.keyCode))
+        monitor.handle(try primaryEvent(type: .keyDown, modifiers: [], keyCode: alternate.keyCode, isARepeat: true))
+        monitor.handle(try primaryEvent(type: .keyUp, modifiers: [], keyCode: alternate.keyCode))
+
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(stops, 1)
     }
 
     private func optionEvent(isDown: Bool) throws -> NSEvent {

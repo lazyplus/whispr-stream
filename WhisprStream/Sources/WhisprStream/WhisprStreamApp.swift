@@ -496,7 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // retry. Reuse the monitor instead of leaving old global hooks behind.
         if hotkey == nil {
             hotkey = HotKeyMonitor(
-                shortcut: settings.triggerShortcut,
+                shortcuts: settings.triggerShortcuts,
                 mode: settings.activationMode,
                 cancelShortcut: settings.cancelShortcut
             )
@@ -514,7 +514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onHotKeyConfigurationChange = { [weak self] in
             guard let self else { return }
             self.hotkey.rebind(
-                shortcut: self.settings.triggerShortcut,
+                shortcuts: self.settings.triggerShortcuts,
                 mode: self.settings.activationMode,
                 cancelShortcut: self.settings.cancelShortcut
             )

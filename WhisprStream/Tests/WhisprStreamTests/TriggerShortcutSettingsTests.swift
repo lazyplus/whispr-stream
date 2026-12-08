@@ -185,6 +185,30 @@ final class TriggerShortcutSettingsTests: XCTestCase {
         XCTAssertFalse(Settings(defaults: defaults).isCapturingTriggerShortcut)
     }
 
+    func testMultipleBindingsMigratePersistAndKeepAtLeastOne() throws {
+        let defaults = makeDefaults()
+        let primary = TriggerShortcut.modifierOnly(.leftOption)
+        let alternate = TriggerShortcut(keyCode: 111, modifiers: [], key: .function(number: 12))
+        defaults.set(try JSONEncoder().encode(primary), forKey: "triggerShortcut.v1")
+        let settings = Settings(defaults: defaults)
+
+        XCTAssertEqual(settings.triggerShortcuts, [primary])
+        XCTAssertTrue(settings.saveTriggerShortcut(alternate, at: nil))
+        XCTAssertFalse(settings.saveTriggerShortcut(alternate, at: nil))
+        XCTAssertFalse(settings.saveTriggerShortcut(alternate, at: 0))
+        XCTAssertEqual(Settings(defaults: defaults).triggerShortcuts, [primary, alternate])
+
+        settings.setCancelShortcut(alternate)
+        XCTAssertNil(settings.cancelShortcut)
+        settings.removeTriggerShortcut(at: 0)
+        settings.removeTriggerShortcut(at: 0)
+        XCTAssertEqual(settings.triggerShortcut, alternate)
+        XCTAssertEqual(Settings(defaults: defaults).triggerShortcuts, [alternate])
+
+        settings.setCancelShortcut(primary)
+        XCTAssertFalse(settings.saveTriggerShortcut(primary, at: nil))
+    }
+
     private func makeDefaults() -> UserDefaults {
         let suite = "WhisprStreamTriggerShortcutTests.\(UUID().uuidString)"
         return UserDefaults(suiteName: suite)!
