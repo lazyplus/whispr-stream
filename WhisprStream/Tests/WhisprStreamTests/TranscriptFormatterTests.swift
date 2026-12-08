@@ -44,4 +44,26 @@ final class TranscriptFormatterTests: XCTestCase {
     func testSeparatorIsOnlyEverOneSpace() {
         XCTAssertEqual(TranscriptFormatter.textForInsertion(" already padded", precedingText: "Hello"), " already padded")
     }
+
+    func testInvisiblePlaceholderAtParagraphStartGetsNoSeparator() {
+        // Google Docs reports an empty paragraph as one invisible character.
+        for preceding in ["\u{200B}", "\u{FEFF}", "\u{2060}", "\u{FFFC}", "\u{03}", "Notes\n\u{200B}"] {
+            XCTAssertEqual(TranscriptFormatter.textForInsertion("The plan", precedingText: preceding),
+                           "The plan", "preceding=\(preceding.debugDescription)")
+            XCTAssertEqual(TranscriptFormatter.adjustedForCursor("The plan", precedingText: preceding),
+                           "The plan", "preceding=\(preceding.debugDescription)")
+        }
+    }
+
+    func testInvisibleCharacterAfterAWordStillSeparates() {
+        XCTAssertEqual(TranscriptFormatter.textForInsertion("next", precedingText: "word\u{200B}"), " next")
+        XCTAssertEqual(TranscriptFormatter.adjustedForCursor("Next", precedingText: "word\u{200B}"), "next")
+    }
+
+    func testLastCharacterCodepointsForLogs() {
+        XCTAssertEqual(TranscriptFormatter.lastCharacterCodepoints(""), "none")
+        XCTAssertEqual(TranscriptFormatter.lastCharacterCodepoints("a\u{200B}"), "U+200B")
+        XCTAssertEqual(TranscriptFormatter.lastCharacterCodepoints("x\n"), "U+000A")
+        XCTAssertEqual(TranscriptFormatter.lastCharacterCodepoints("e\u{301}"), "U+0065,U+0301")
+    }
 }

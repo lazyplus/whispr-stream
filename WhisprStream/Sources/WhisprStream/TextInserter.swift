@@ -395,7 +395,7 @@ enum TextInserter {
                     DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay) {
                         saved.restore(to: pasteboard)
                         if let copiedText {
-                            Log.write("cursor context source=keyboard-copy chars=\(copiedText.count)")
+                            Log.write("cursor context source=keyboard-copy chars=\(copiedText.count) prev=\(TranscriptFormatter.lastCharacterCodepoints(copiedText))")
                         } else {
                             Log.write("cursor context keyboard probe unavailable")
                         }
@@ -806,6 +806,8 @@ enum TextInserter {
     ) {
         Log.write(
             "cursor context source=\(source) chars=\(text.count) "
+                + "prev=\(TranscriptFormatter.lastCharacterCodepoints(text)) "
+                + "visible=\(TranscriptFormatter.visibleContext(text).count) "
                 + "role=\(role(of: element) ?? "unknown")"
         )
     }
