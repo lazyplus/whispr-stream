@@ -486,7 +486,7 @@ private struct ModelTab: View {
                     } else if let failure = downloader.failure {
                         Text(failure).foregroundStyle(.red)
                     } else if FeatureFlags.optionalModelsEnabled {
-                        Text("Switching models restarts the speech engine and reloads its weights. Add a compatible Qwen3-ASR or MLX Whisper repository, or use a converted model folder already on this Mac.")
+                        Text("Switching models restarts the speech engine and reloads its weights. Add a compatible Qwen3-ASR, MLX Whisper, or Cohere Transcribe 2 repository, or use a converted model folder already on this Mac.")
                     } else {
                         Text("Switching models restarts the speech engine and reloads its weights.")
                     }
@@ -715,9 +715,7 @@ private struct AddCustomModelView: View {
                     if source == .huggingFace {
                         TextField("Model id (owner/model)", text: $location)
                             .textFieldStyle(.roundedBorder)
-                        Text(engine == .whisper
-                             ? "Example: mlx-community/whisper-small-mlx"
-                             : "Use a complete Qwen3-ASR checkpoint or compatible fine-tune.")
+                        Text(engine.detail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {

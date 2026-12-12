@@ -32,10 +32,10 @@ from typing import MutableMapping
 import numpy as np
 
 SAMPLE_RATE = 16000
-SUPPORTED_ENGINES = ("qwen3", "whisper")
+SUPPORTED_ENGINES = ("qwen3", "whisper", "cohere")
 ALLOW_MODEL_DOWNLOAD_ENV = "WHISPR_ALLOW_MODEL_DOWNLOAD"
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_MODEL_TYPES = {"qwen3": "qwen3_asr", "whisper": "whisper"}
+_MODEL_TYPES = {"qwen3": "qwen3_asr", "whisper": "whisper", "cohere": "cohere_asr_v2"}
 
 
 class ModelNotInstalledError(RuntimeError):
@@ -112,7 +112,8 @@ def missing_model_files(folder: Path, engine: str) -> list[str]:
             return []
         return ["weights.safetensors or weights.npz"]
 
-    missing = [name for name in ("vocab.json", "merges.txt") if not _existing_file(folder, name)]
+    tokenizer_files = ("tokenizer.json",) if engine == "cohere" else ("vocab.json", "merges.txt")
+    missing = [name for name in tokenizer_files if not _existing_file(folder, name)]
     index = folder / "model.safetensors.index.json"
     if index.exists():
         try:
@@ -299,6 +300,42 @@ class WhisperSession:
         )
 
 
+class CohereSession:
+    """Expose Cohere Transcribe 2 through the sidecar's batch interface."""
+
+    LANGUAGE_CODES = frozenset("ar de el en es fr it ja ko nl pl pt vi zh".split())
+
+    def __init__(self, model_id: str):
+        try:
+            from mlx_audio.stt.utils import load
+        except ModuleNotFoundError as error:
+            if error.name != "mlx_audio":
+                raise
+            raise RuntimeError(
+                "Cohere Transcribe 2 requires an updated speech engine with mlx-audio. "
+                "For a source build, rerun setup-mac.sh."
+            ) from error
+
+        self._model = load(model_id)
+
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        *,
+        context: str = "",
+        language: str | None = None,
+    ) -> TranscriptionResult:
+        # Cohere only accepts a language code and transcript mode as conditioning.
+        hint = (language or "").strip().casefold()
+        code = WHISPER_LANGUAGE_CODES.get(hint, hint)
+        if hint == "cantonese" or code not in self.LANGUAGE_CODES:
+            code = None
+        result = self._model.generate(
+            audio, language=code, transcript_mode="verbatim", verbose=False,
+        )
+        return TranscriptionResult(text=result.text, language=code)
+
+
 def _qwen_session(model_id: str, bits: int):
     from mlx_qwen3_asr import Session
 
@@ -335,6 +372,8 @@ def build_session(
     source = resolve_model_source(model_id, engine, allow_download=allow_download)
     if engine == "qwen3":
         session = _qwen_session(source, bits)
+    elif engine == "cohere":
+        session = CohereSession(source)
     else:
         # Whisper MLX repositories carry their own precision/quantization. The
         # Qwen runtime bit preference must not mutate those converted weights.

@@ -6,6 +6,7 @@ import Foundation
 enum ASREngine: String, CaseIterable, Codable, Identifiable {
     case qwen3
     case whisper
+    case cohere
 
     var id: String { rawValue }
 
@@ -13,6 +14,7 @@ enum ASREngine: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .qwen3: return "Qwen3-ASR"
         case .whisper: return "Whisper (MLX)"
+        case .cohere: return "Cohere Transcribe 2"
         }
     }
 
@@ -22,6 +24,8 @@ enum ASREngine: String, CaseIterable, Codable, Identifiable {
             return "For full Qwen3-ASR checkpoints and compatible fine-tunes."
         case .whisper:
             return "For Whisper models converted to MLX format."
+        case .cohere:
+            return "For Cohere Transcribe 2 and Nano checkpoints converted to MLX format."
         }
     }
 }
@@ -57,7 +61,14 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
         source: .huggingFace,
         location: "Qwen/Qwen3-ASR-1.7B"
     )
-    static let allCases: [ASRModel] = [.small, .large]
+    static let cohere = ASRModel(
+        engine: .cohere,
+        source: .huggingFace,
+        location: "mlx-community/cohere-transcribe-2.0-6bit"
+    )
+    static let allCases: [ASRModel] = FeatureFlags.optionalModelsEnabled
+        ? [.small, .large, .cohere]
+        : [.small, .large]
 
     /// Compatibility with the original enum-backed preference and call sites.
     init?(rawValue: String) {
@@ -81,6 +92,7 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
     var label: String {
         if self == .small { return "Qwen3-ASR 0.6B" }
         if self == .large { return "Qwen3-ASR 1.7B" }
+        if self == .cohere { return "Cohere Transcribe 2.0" }
         let component = source == .local
             ? URL(fileURLWithPath: location).lastPathComponent
             : location.split(separator: "/").last.map(String.init) ?? location
@@ -94,6 +106,7 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
         if self == .large {
             return "Larger and slower; may improve difficult audio. Best with 16 GB or more unified memory."
         }
+        if self == .cohere { return "Local transcription in 14 languages with 6-bit MLX weights." }
         return "\(engine.label) · \(location)"
     }
 
@@ -102,6 +115,7 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
     var approximateSize: String {
         if self == .small { return "~1.9 GB" }
         if self == .large { return "~4.3 GB" }
+        if self == .cohere { return "~2.1 GB" }
         return source == .local ? "Local folder" : "Size checked before download"
     }
 
@@ -134,6 +148,8 @@ enum ASRModelValidationError: LocalizedError, Equatable {
             return "Choose an existing local model folder."
         case let .incompatibleLocalModel(engine):
             switch engine {
+            case .cohere:
+                return "That folder needs a cohere_asr_v2 config.json, tokenizer.json, and all model safetensors."
             case .qwen3:
                 return "That folder is not a complete Qwen3-ASR model. It needs a qwen3_asr config.json and all model safetensors."
             case .whisper:
@@ -285,6 +301,8 @@ enum ModelCatalog {
         switch engine {
         case .qwen3:
             return hasCompleteSafetensors(in: folder)
+        case .cohere:
+            return existingFile(folder, named: "tokenizer.json") && hasCompleteSafetensors(in: folder)
         case .whisper:
             return existingFile(folder, named: "model.safetensors")
                 || existingFile(folder, named: "weights.safetensors")
@@ -306,6 +324,7 @@ enum ModelCatalog {
         switch engine {
         case .qwen3: return modelType == "qwen3_asr"
         case .whisper: return modelType == "whisper"
+        case .cohere: return modelType == "cohere_asr_v2"
         }
     }
 

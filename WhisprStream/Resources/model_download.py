@@ -24,6 +24,7 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
 ENGINE_PATTERNS = {
     "qwen3": ("*.json", "*.txt", "*.safetensors"),
+    "cohere": ("*.json", "*.safetensors"),
     "whisper": (
         "config.json",
         "model.safetensors",
@@ -208,7 +209,7 @@ def validate_model_files(
         raise CompatibilityError("The repository has no config.json file.")
     if isinstance(config, dict):
         declared_type = config.get("model_type")
-        expected_type = "qwen3_asr" if engine == "qwen3" else "whisper"
+        expected_type = {"qwen3": "qwen3_asr", "whisper": "whisper", "cohere": "cohere_asr_v2"}[engine]
         if isinstance(declared_type, str) and declared_type != expected_type:
             raise CompatibilityError(
                 f"The repository declares model type {declared_type!r}, "
@@ -220,6 +221,13 @@ def validate_model_files(
         }.intersection(files):
             raise CompatibilityError(
                 "The repository is not a full Qwen3-ASR checkpoint."
+            )
+    elif engine == "cohere":
+        if "tokenizer.json" not in files or not {
+            "model.safetensors", "model.safetensors.index.json"
+        }.intersection(files):
+            raise CompatibilityError(
+                "The repository is not a complete MLX Cohere Transcribe 2 checkpoint."
             )
     elif not {
         "model.safetensors", "weights.safetensors", "weights.npz"
@@ -412,7 +420,7 @@ def main() -> int:
             "category": "usage",
             "message": (
                 "usage: model_download.py --preflight|--cleanup|--download "
-                "<repo_id> [qwen3|whisper]"
+                "<repo_id> [qwen3|whisper|cohere]"
             ),
         })
         return 2

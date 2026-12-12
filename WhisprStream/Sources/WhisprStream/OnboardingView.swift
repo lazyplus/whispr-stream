@@ -264,7 +264,7 @@ struct OnboardingView: View {
                             .background(Color.accentColor.opacity(0.13), in: Capsule())
                     }
                 }
-                Text("\(model.approximateSize) · \(model == .small ? "Fastest, recommended" : "Larger and slower")")
+                Text("\(model.approximateSize) · \(model == .small ? "Fastest, recommended" : model == .large ? "Larger and slower" : "6-bit MLX")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

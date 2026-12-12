@@ -19,7 +19,7 @@ if [ -f "$SIGNING_CERT_SHA1_FILE" ]; then
     PINNED_SIGNING_CERT_SHA1="$(tr -d '\r\n' < "$SIGNING_CERT_SHA1_FILE" \
         | tr '[:upper:]' '[:lower:]')"
 fi
-DEPENDENCY_SET="${DEPENDENCY_SET:-mlx-qwen3-asr-0.4.4+mlx-whisper-0.4.3}"
+DEPENDENCY_SET="${DEPENDENCY_SET:-mlx-qwen3-asr-0.4.4+mlx-whisper-0.4.3+mlx-audio-0.6.10}"
 RUNTIME_MINIMUM_MACOS="${RUNTIME_MINIMUM_MACOS:-14.0}"
 RELEASE="${RELEASE:-1}"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/whisprstream-runtime.XXXXXX")"
@@ -119,6 +119,7 @@ NUMPY_VERSION="$(awk -F'[ =]' '$1 == "numpy" {print $3}' "$PROJECT_ROOT/requirem
 HF_VERSION="$(awk -F'[ =]' '$1 == "huggingface-hub" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
 ASR_VERSION="$(awk -F'[ =]' '$1 == "mlx-qwen3-asr" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
 WHISPER_VERSION="$(awk -F'[ =]' '$1 == "mlx-whisper" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64-nodeps.lock")"
+COHERE_VERSION="$(awk -F'[ =]' '$1 == "mlx-audio" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
 INSTALLED_BYTES="$(du -sk "$RUNTIME" | awk '{print $1 * 1024}')"
 cat > "$RUNTIME/manifest.json" <<MANIFEST
 {
@@ -130,6 +131,7 @@ cat > "$RUNTIME/manifest.json" <<MANIFEST
   "dependencySet": "$DEPENDENCY_SET",
   "payloadBytes": $INSTALLED_BYTES,
   "dependencyVersions": {
+    "mlx-audio": "$COHERE_VERSION",
     "mlx": "$MLX_VERSION",
     "numpy": "$NUMPY_VERSION",
     "huggingface-hub": "$HF_VERSION",
@@ -141,7 +143,7 @@ MANIFEST
 
 echo "▸ validating relocatability and imports"
 PYTHONNOUSERSITE=1 PYTHONPATH= PYTHONHOME= VIRTUAL_ENV= \
-    "$RUNTIME_PYTHON" -s -u -c 'import mlx, numpy, huggingface_hub, mlx_qwen3_asr, mlx_whisper; print("health check: ok")'
+    "$RUNTIME_PYTHON" -s -u -c 'import mlx, numpy, huggingface_hub, mlx_qwen3_asr, mlx_whisper, mlx_audio; print("health check: ok")'
 for SOURCE_PATH in "$SOURCE_PREFIX" "$PROJECT_ROOT"; do
     if rg -a -F -l --hidden --no-messages "$SOURCE_PATH" "$RUNTIME" >/dev/null; then
         echo "error: runtime contains build-machine path $SOURCE_PATH" >&2
@@ -153,25 +155,33 @@ version_at_most() {
     [ "$1" = "$2" ] || [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$2" ]
 }
 
+runtime_macho_files() {
+    # file prints a separate line per slice for universal binaries.
+    find "$RUNTIME" -type f -print0 | xargs -0 file | awk -F: '/Mach-O/ {
+        sub(/ \(for architecture [^)]+\)$/, "", $1)
+        if (!seen[$1]++) print $1
+    }'
+}
+
 echo "▸ validating Mach-O deployment targets"
 while IFS= read -r FILE; do
-    MINIMUM_OS="$(vtool -show-build "$FILE" 2>/dev/null | awk '/minos/ {print $2; exit}')"
+    MINIMUM_OS="$(vtool -arch arm64 -show-build "$FILE" | awk '/minos/ && !seen++ {print $2}')"
     if [ -z "$MINIMUM_OS" ] || ! version_at_most "$MINIMUM_OS" "$RUNTIME_MINIMUM_MACOS"; then
         echo "error: $FILE requires macOS ${MINIMUM_OS:-unknown}, above runtime minimum $RUNTIME_MINIMUM_MACOS" >&2
         exit 1
     fi
-done < <(find "$RUNTIME" -type f -print0 | xargs -0 file | awk -F: '/Mach-O/ {print $1}')
+done < <(runtime_macho_files)
 
 if [ "$RELEASE" = "1" ]; then
     echo "▸ signing Mach-O runtime files"
     while IFS= read -r FILE; do
         codesign --force --sign "$SIGNING_IDENTITY" "$FILE"
-    done < <(find "$RUNTIME" -type f -print0 | xargs -0 file | awk -F: '/Mach-O/ {print $1}')
+    done < <(runtime_macho_files)
 
     while IFS= read -r FILE; do
         codesign --verify --strict \
             -R="certificate leaf = H\"$PINNED_SIGNING_CERT_SHA1\"" "$FILE"
-    done < <(find "$RUNTIME" -type f -print0 | xargs -0 file | awk -F: '/Mach-O/ {print $1}')
+    done < <(runtime_macho_files)
 fi
 
 # Imports above may have created bytecode. Remove it while the tree is still in

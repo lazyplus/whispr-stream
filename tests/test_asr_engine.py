@@ -268,3 +268,29 @@ def test_sidecar_falls_back_when_the_final_model_is_not_installed(hf_home, fake_
     assert fake_qwen == [("Session", snapshot)]  # the 1.7B never reached the library
     assert server.final_session is None
     assert [event["type"] for event in emitted] == ["ready"]
+
+
+def test_cohere_adapter_uses_local_checkpoint_and_supported_language(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text('{"model_type": "cohere_asr_v2"}')
+    (tmp_path / "model.safetensors").touch()
+    with pytest.raises(asr_engine.ModelNotInstalledError, match="tokenizer.json"):
+        asr_engine.build_session(str(tmp_path), engine="cohere")
+    (tmp_path / "tokenizer.json").touch()
+
+    calls = []
+
+    def load(path):
+        assert path == str(tmp_path.resolve())
+        return SimpleNamespace(generate=generate)
+
+    def generate(audio, **options):
+        calls.append(options)
+        return SimpleNamespace(text="Hello")
+
+    monkeypatch.setitem(sys.modules, "mlx_audio.stt.utils", SimpleNamespace(load=load))
+    session, _ = asr_engine.build_session(str(tmp_path), engine="cohere")
+    audio = np.zeros(16000, dtype=np.float32)
+    assert session.transcribe(audio, language="English", context="unused").language == "en"
+    assert session.transcribe(audio, language="Cantonese").text == "Hello"
+    assert [call["language"] for call in calls] == [None, "en", None]
+    assert all(call["transcript_mode"] == "verbatim" for call in calls)

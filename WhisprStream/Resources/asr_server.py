@@ -1174,7 +1174,9 @@ class Server:
         self.session, load_secs = build_session(model_id, bits, engine=engine)
         # Sessions (by identity) that decode without any vocabulary prompt.
         self._promptless_sessions: set[int] = set()
-        if engine == "qwen3" and model_translates_with_context(model_id):
+        if engine == "cohere" or (
+            engine == "qwen3" and model_translates_with_context(model_id)
+        ):
             self._promptless_sessions.add(id(self.session))
         # Optional second model: live previews stay on the fast model above,
         # and only the one authoritative decode after release uses this one.

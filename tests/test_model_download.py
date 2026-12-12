@@ -203,3 +203,13 @@ def test_metadata_failure_is_distinct_from_capacity_result(tmp_path):
             cache_root=tmp_path,
             usage=fake_usage(10**12),
         )
+
+
+def test_cohere_preflight_checks_config_and_tokenizer():
+    files = {"config.json", "tokenizer.json", "model.safetensors.index.json"}
+    config = {"model_type": "cohere_asr_v2"}
+    model_download.validate_model_files(files, "cohere", config)
+    with pytest.raises(model_download.CompatibilityError, match="complete MLX Cohere"):
+        model_download.validate_model_files(files - {"tokenizer.json"}, "cohere", config)
+    with pytest.raises(model_download.CompatibilityError, match="cohere_asr_v2"):
+        model_download.validate_model_files(files, "cohere", {"model_type": "whisper"})

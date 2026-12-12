@@ -6,6 +6,7 @@
 mlx==0.32.5; python_version < "3.13"
 mlx>=0.32.5; python_version >= "3.13"
 mlx-qwen3-asr==0.4.4
+mlx-audio==0.6.10
 numpy==2.5.1; python_version < "3.13"
 numpy>=2.5.5; python_version >= "3.13"
 huggingface-hub==1.26.0
