@@ -487,6 +487,16 @@ final class Settings: ObservableObject {
         }
     }
 
+    @Published var cohereCleanTranscript: Bool {
+        didSet {
+            guard cohereCleanTranscript != oldValue else { return }
+            defaults.set(cohereCleanTranscript, forKey: Keys.cohereCleanTranscript)
+            if model.engine == .cohere {
+                onModelChange?(model)
+            }
+        }
+    }
+
     /// Keep live previews on the fast 0.6B model and decode the final text
     /// once with the 1.7B model. Applies only while the 0.6B model is
     /// selected and the 1.7B weights are installed; like the model itself it
@@ -581,6 +591,7 @@ final class Settings: ObservableObject {
         static let voiceShortcuts = "voiceShortcuts.v1"
         static let model = "model"
         static let selectedModel = "selectedModel.v2"
+        static let cohereCleanTranscript = "cohereCleanTranscript"
         static let largeModelForFinalText = "largeModelForFinalText.v1"
         static let customModels = "customModels.v1"
         static let onboarded = "hasCompletedOnboarding"
@@ -631,6 +642,7 @@ final class Settings: ObservableObject {
         copyToClipboard = defaults.object(forKey: Keys.copyToClipboard) as? Bool ?? true
         reviewUncertainWords = defaults.bool(forKey: Keys.reviewUncertainWords)
         learnFromCorrections = defaults.bool(forKey: Keys.learnFromCorrections)
+        cohereCleanTranscript = defaults.bool(forKey: Keys.cohereCleanTranscript)
         largeModelForFinalText = defaults.bool(forKey: Keys.largeModelForFinalText)
         captureCorrections = defaults.bool(forKey: Keys.captureCorrections)
         usePunctuation = defaults.object(forKey: Keys.usePunctuation) as? Bool ?? true

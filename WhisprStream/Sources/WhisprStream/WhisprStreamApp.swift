@@ -651,7 +651,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             learnedContext: learnedContext,
             finalModel: engine == .qwen3 && model == ASRModel.small.rawValue
                 ? settings.finalTextModel?.rawValue
-                : nil
+                : nil,
+            cohereCleanTranscript: settings.cohereCleanTranscript
         )
     }
 

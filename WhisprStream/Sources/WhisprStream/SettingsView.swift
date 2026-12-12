@@ -497,6 +497,16 @@ private struct ModelTab: View {
                 .animation(.spring(response: 0.3, dampingFraction: 0.85),
                            value: settings.isReloadingModel)
             }
+            if settings.model.engine == .cohere {
+                Section {
+                    Toggle("Clean transcript", isOn: $settings.cohereCleanTranscript)
+                        .disabled(settings.isReloadingModel)
+                } footer: {
+                    Text("Cohere removes filler words and repetitions in Clean mode. Turn this off for verbatim transcription.")
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                }
+            }
             Section {
                 Toggle(isOn: $settings.largeModelForFinalText) {
                     HStack(spacing: 6) {

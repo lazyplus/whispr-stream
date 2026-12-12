@@ -270,7 +270,8 @@ def test_sidecar_falls_back_when_the_final_model_is_not_installed(hf_home, fake_
     assert [event["type"] for event in emitted] == ["ready"]
 
 
-def test_cohere_adapter_uses_local_checkpoint_and_supported_language(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["verbatim", "clean"])
+def test_cohere_adapter_uses_local_checkpoint_and_supported_language(tmp_path, monkeypatch, mode):
     (tmp_path / "config.json").write_text('{"model_type": "cohere_asr_v2"}')
     (tmp_path / "model.safetensors").touch()
     with pytest.raises(asr_engine.ModelNotInstalledError, match="tokenizer.json"):
@@ -288,9 +289,9 @@ def test_cohere_adapter_uses_local_checkpoint_and_supported_language(tmp_path, m
         return SimpleNamespace(text="Hello")
 
     monkeypatch.setitem(sys.modules, "mlx_audio.stt.utils", SimpleNamespace(load=load))
-    session, _ = asr_engine.build_session(str(tmp_path), engine="cohere")
+    session, _ = asr_engine.build_session(str(tmp_path), engine="cohere", cohere_transcript_mode=mode)
     audio = np.zeros(16000, dtype=np.float32)
     assert session.transcribe(audio, language="English", context="unused").language == "en"
     assert session.transcribe(audio, language="Cantonese").text == "Hello"
     assert [call["language"] for call in calls] == [None, "en", None]
-    assert all(call["transcript_mode"] == "verbatim" for call in calls)
+    assert all(call["transcript_mode"] == mode for call in calls)

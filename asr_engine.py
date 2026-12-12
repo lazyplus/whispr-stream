@@ -305,7 +305,10 @@ class CohereSession:
 
     LANGUAGE_CODES = frozenset("ar de el en es fr it ja ko nl pl pt vi zh".split())
 
-    def __init__(self, model_id: str):
+    def __init__(self, model_id: str, *, transcript_mode: str = "verbatim"):
+        if transcript_mode not in ("verbatim", "clean"):
+            raise ValueError(f"unsupported Cohere transcript mode: {transcript_mode}")
+        self._transcript_mode = transcript_mode
         try:
             from mlx_audio.stt.utils import load
         except ModuleNotFoundError as error:
@@ -331,7 +334,7 @@ class CohereSession:
         if hint == "cantonese" or code not in self.LANGUAGE_CODES:
             code = None
         result = self._model.generate(
-            audio, language=code, transcript_mode="verbatim", verbose=False,
+            audio, language=code, transcript_mode=self._transcript_mode, verbose=False,
         )
         return TranscriptionResult(text=result.text, language=code)
 
@@ -358,6 +361,7 @@ def build_session(
     *,
     engine: str = "qwen3",
     warm: bool = True,
+    cohere_transcript_mode: str = "verbatim",
     allow_download: bool | None = None,
 ):
     """Load and optionally warm one installed model. Returns (session, secs).
@@ -373,7 +377,7 @@ def build_session(
     if engine == "qwen3":
         session = _qwen_session(source, bits)
     elif engine == "cohere":
-        session = CohereSession(source)
+        session = CohereSession(source, transcript_mode=cohere_transcript_mode)
     else:
         # Whisper MLX repositories carry their own precision/quantization. The
         # Qwen runtime bit preference must not mutate those converted weights.

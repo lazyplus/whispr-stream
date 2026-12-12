@@ -1167,11 +1167,13 @@ class Server:
         engine: str = "qwen3",
         learned_context: str = "",
         final_model_id: str = "",
+        cohere_transcript_mode: str = "verbatim",
     ):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from asr_engine import build_session
 
-        self.session, load_secs = build_session(model_id, bits, engine=engine)
+        cohere_options = {"cohere_transcript_mode": cohere_transcript_mode} if engine == "cohere" else {}
+        self.session, load_secs = build_session(model_id, bits, engine=engine, **cohere_options)
         # Sessions (by identity) that decode without any vocabulary prompt.
         self._promptless_sessions: set[int] = set()
         if engine == "cohere" or (
@@ -2157,6 +2159,7 @@ def main() -> int:
             engine=engine,
             learned_context=os.environ.get("WHISPR_LEARNED_CONTEXT", ""),
             final_model_id=os.environ.get("WHISPR_FINAL_MODEL", ""),
+            cohere_transcript_mode=os.environ.get("WHISPR_COHERE_TRANSCRIPT_MODE", "verbatim"),
         )
     except Exception as e:
         emit({"type": "error", "message": f"load: {e}"})

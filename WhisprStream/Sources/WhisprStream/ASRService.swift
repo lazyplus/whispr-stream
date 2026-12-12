@@ -73,7 +73,8 @@ final class ASRService {
         context: String,
         shortUtteranceLanguage: ShortUtteranceLanguage,
         learnedContext: String = "",
-        finalModel: String? = nil
+        finalModel: String? = nil,
+        cohereCleanTranscript: Bool = false
     ) {
         startupTimeout = Self.startupTimeout(
             model: model,
@@ -94,6 +95,8 @@ final class ASRService {
         process.environment = PythonProcessEnvironment.sanitized(additions: [
             "WHISPR_MODEL": model,
             "WHISPR_ENGINE": engine.rawValue,
+            "WHISPR_COHERE_TRANSCRIPT_MODE": engine == .cohere && cohereCleanTranscript
+                ? "clean" : "verbatim",
             "WHISPR_BITS": String(bits),
             "WHISPR_CONTEXT": context,
             "WHISPR_LEARNED_CONTEXT": learnedContext,
