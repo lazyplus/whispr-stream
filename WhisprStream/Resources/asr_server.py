@@ -2182,6 +2182,13 @@ def main() -> int:
     )
 
     try:
+        if engine == "cohere":
+            import mlx.core as mx
+
+            # Bound reusable buffers before loading weights and warming up.
+            mx.set_cache_limit(256 * 1024**2)
+            print("[asr] Cohere MLX cache limit: 256 MiB", file=sys.stderr)
+
         server = Server(
             model_id,
             bits,
