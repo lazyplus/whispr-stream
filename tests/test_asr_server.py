@@ -18,6 +18,27 @@ class SilenceDetectionTests(unittest.TestCase):
     def test_audio_buffer_has_headroom_over_ui_limit(self):
         self.assertGreater(asr_server.MAX_BUFFER_SEC, 45.0)
 
+    def test_adaptive_gate_preserves_soft_voice_and_pauses(self):
+        quiet = np.zeros(2 * asr_server.SAMPLE_RATE, dtype=np.float32)
+        voice = np.full(asr_server.SAMPLE_RATE, 0.006, dtype=np.float32)
+        audio = np.concatenate([quiet, voice, quiet, voice, quiet])
+        threshold = asr_server.speech_threshold(audio)
+        self.assertAlmostEqual(threshold, 0.002)
+        self.assertTrue(asr_server.has_speech(audio, threshold=threshold))
+        compressed = asr_server.compress_internal_pauses(audio, threshold=threshold)
+        trimmed, lead, tail = asr_server.trim_edge_silence(compressed, threshold=threshold)
+        self.assertTrue(lead and tail)
+        self.assertEqual(len(trimmed), 3.5 * asr_server.SAMPLE_RATE)
+        self.assertEqual(np.count_nonzero(trimmed), 2 * len(voice))
+
+    def test_adaptive_gate_rejects_steady_room_noise(self):
+        audio = np.random.default_rng(7).normal(0, 0.02, 16000).astype(np.float32)
+        threshold = asr_server.speech_threshold(audio)
+        self.assertGreater(threshold, 0.025)
+        self.assertFalse(asr_server.has_speech(audio, threshold=threshold))
+        self.assertAlmostEqual(asr_server.speech_threshold(audio * 5), 0.030)
+        self.assertEqual(asr_server.speech_threshold(audio[:1]), asr_server.SPEECH_MIN_WINDOW_RMS)
+
     def test_room_noise_is_silence(self):
         rng = np.random.default_rng(7)
         audio = rng.normal(0, 0.008, int(0.4 * asr_server.SAMPLE_RATE)).astype(np.float32)
@@ -392,7 +413,7 @@ class ContextHallucinationTests(unittest.TestCase):
         server.session = PromptAwareSession()
         server.lock = threading.Lock()
         samples = np.arange(asr_server.SAMPLE_RATE, dtype=np.float32)
-        server.buf = 0.04 * np.sin(
+        server.buf = 0.06 * np.sin(
             2 * np.pi * 180 * samples / asr_server.SAMPLE_RATE
         )
         server.context = "Claude\nCodex"
@@ -436,7 +457,7 @@ class ContextHallucinationTests(unittest.TestCase):
         server.session = PromptAwareSession()
         server.lock = threading.Lock()
         samples = np.arange(asr_server.SAMPLE_RATE, dtype=np.float32)
-        server.buf = 0.04 * np.sin(
+        server.buf = 0.06 * np.sin(
             2 * np.pi * 180 * samples / asr_server.SAMPLE_RATE
         )
         server.context = "Claude\nLoRA"
@@ -482,7 +503,7 @@ class ContextHallucinationTests(unittest.TestCase):
         server.session = FinalSession()
         server.lock = threading.Lock()
         samples = np.arange(asr_server.SAMPLE_RATE, dtype=np.float32)
-        server.buf = 0.04 * np.sin(
+        server.buf = 0.06 * np.sin(
             2 * np.pi * 180 * samples / asr_server.SAMPLE_RATE
         )
         server.context = "Claude\nLoRA"
@@ -521,7 +542,7 @@ class ContextHallucinationTests(unittest.TestCase):
         server.session = self.FakeSession("blorp")
         server.lock = threading.Lock()
         samples = np.arange(asr_server.SAMPLE_RATE, dtype=np.float32)
-        server.buf = 0.04 * np.sin(
+        server.buf = 0.06 * np.sin(
             2 * np.pi * 180 * samples / asr_server.SAMPLE_RATE
         )
         server.context = "Claude\nCodex"
@@ -705,6 +726,12 @@ class PreviewReuseTests(unittest.TestCase):
         server.short_utterance_language = None
         server._utterance_short_language = None
         return server
+
+    def test_soft_word_after_quiet_preview_is_not_reused(self):
+        server = self.make_server()
+        audio = np.zeros(4000, dtype=np.float32)
+        audio[-800:] = 0.006
+        self.assertIsNone(server._reusable_preview(audio, 2))
 
     def test_exact_buffer_is_reused(self):
         server = self.make_server()

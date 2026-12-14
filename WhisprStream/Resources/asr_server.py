@@ -973,7 +973,24 @@ def canonicalize_from_preview_context(
     return canonical
 
 
-def is_confident_silence(audio: np.ndarray) -> bool:
+def speech_threshold(audio: np.ndarray) -> float:
+    """Estimate room level from the quietest fifth of the original buffer.
+
+    Share this value with slices of the buffer. A speech-only suffix or an
+    already shortened recording would give a different noise estimate.
+    """
+    window = int(SILENCE_WINDOW_SEC * SAMPLE_RATE)
+    count = len(audio) // window
+    if not count:
+        return SPEECH_MIN_WINDOW_RMS
+    frames = audio[:count * window].reshape(count, window)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    return float(np.clip(1.4 * np.percentile(rms, 20), 0.002, 0.030))
+
+
+def is_confident_silence(
+    audio: np.ndarray, *, threshold: float = SPEECH_MIN_WINDOW_RMS
+) -> bool:
     """Return True only when every short window looks safely non-speech."""
     if len(audio) == 0:
         return True
@@ -987,12 +1004,12 @@ def is_confident_silence(audio: np.ndarray) -> bool:
     # Use the same threshold, inclusive comparison, and array arithmetic as
     # has_speech. A speech-level frame can never also be confident silence.
     # Unlike the startup gate, even one such frame may be a trailing phoneme.
-    if np.any(rms >= SPEECH_MIN_WINDOW_RMS):
+    if np.any(rms >= threshold):
         return False
     tail = audio[complete_samples:]
     if len(tail):
         tail_rms = np.sqrt(np.mean(tail * tail, keepdims=True))
-        if np.any(tail_rms >= SPEECH_MIN_WINDOW_RMS):
+        if np.any(tail_rms >= threshold):
             return False
     return True
 
@@ -1001,6 +1018,8 @@ def compress_internal_pauses(
     audio: np.ndarray,
     min_gap: float = PAUSE_COMPRESS_MIN_GAP_SEC,
     keep: float = PAUSE_COMPRESS_KEEP_SEC,
+    *,
+    threshold: float = SPEECH_MIN_WINDOW_RMS,
 ) -> np.ndarray:
     """Shrink every quiet run longer than ``min_gap`` that lies between speech.
 
@@ -1014,7 +1033,7 @@ def compress_internal_pauses(
     if frames == 0:
         return audio
     framed = audio[:frames * window].reshape(frames, window)
-    quiet = np.sqrt(np.mean(framed * framed, axis=1)) < SPEECH_MIN_WINDOW_RMS
+    quiet = np.sqrt(np.mean(framed * framed, axis=1)) < threshold
     loud = np.flatnonzero(~quiet)
     if len(loud) == 0:
         return audio
@@ -1047,6 +1066,8 @@ def trim_edge_silence(
     audio: np.ndarray,
     min_gap: float = PAUSE_COMPRESS_MIN_GAP_SEC,
     keep: float = PAUSE_COMPRESS_KEEP_SEC,
+    *,
+    threshold: float = SPEECH_MIN_WINDOW_RMS,
 ) -> tuple[np.ndarray, bool, bool]:
     """Shrink leading and trailing quiet runs longer than ``min_gap`` to ``keep``.
 
@@ -1065,7 +1086,7 @@ def trim_edge_silence(
         return audio, False, False
     framed = audio[:frames * window].reshape(frames, window)
     loud = np.flatnonzero(
-        np.sqrt(np.mean(framed * framed, axis=1)) >= SPEECH_MIN_WINDOW_RMS
+        np.sqrt(np.mean(framed * framed, axis=1)) >= threshold
     )
     if len(loud) == 0:
         return audio, False, False
@@ -1087,6 +1108,8 @@ def trim_edge_silence(
 def has_speech(
     audio: np.ndarray,
     min_windows: int = SPEECH_MIN_ACTIVE_WINDOWS,
+    *,
+    threshold: float = SPEECH_MIN_WINDOW_RMS,
 ) -> bool:
     """Return True after enough speech-level frames, ignoring room tone/clicks."""
     window = max(1, int(SILENCE_WINDOW_SEC * SAMPLE_RATE))
@@ -1096,7 +1119,7 @@ def has_speech(
 
     frames = audio[:complete_frames * window].reshape(complete_frames, window)
     rms = np.sqrt(np.mean(frames * frames, axis=1))
-    return int(np.count_nonzero(rms >= SPEECH_MIN_WINDOW_RMS)) >= min_windows
+    return int(np.count_nonzero(rms >= threshold)) >= min_windows
 
 
 def preview_cooldown(
@@ -1491,7 +1514,9 @@ class Server:
 
         max_tail = int(MAX_SILENT_REUSE_TAIL * SAMPLE_RATE)
         tail = audio[decoded_len:]
-        if unseen <= max_tail and stable and is_confident_silence(tail):
+        if unseen <= max_tail and stable and is_confident_silence(
+            tail, threshold=min(SPEECH_MIN_WINDOW_RMS, speech_threshold(audio))
+        ):
             return ReusablePreview(result, "reuse-silent-tail", unseen, review)
         return None
 
@@ -1694,7 +1719,8 @@ class Server:
                 if first_pending
                 else SPEECH_MIN_ACTIVE_WINDOWS
             )
-            if not has_speech(full_audio, min_windows=min_windows):
+            threshold = speech_threshold(full_audio)
+            if not has_speech(full_audio, min_windows=min_windows, threshold=threshold):
                 # Context terms are strong decoder hints, so never ask the
                 # model to interpret audio that contains only room tone.
                 # Re-check at the poll cadence rather than after another
@@ -1712,7 +1738,9 @@ class Server:
                     if paused
                     else SPEECH_MIN_ACTIVE_WINDOWS
                 )
-                if not has_speech(since, min_windows=needed):
+                # Once speech starts, a loud prefix must not hide a soft ending.
+                tail_threshold = min(SPEECH_MIN_WINDOW_RMS, threshold)
+                if not has_speech(since, min_windows=needed, threshold=tail_threshold):
                     # Room tone cannot show a new word. Keep the decoder idle
                     # so it is free the moment speech resumes.
                     if len(since) >= int(PREVIEW_PAUSE_SEC * SAMPLE_RATE):
@@ -1950,7 +1978,8 @@ class Server:
             self._join_preview_thread()
             return
 
-        if not has_speech(audio):
+        threshold = speech_threshold(audio)
+        if not has_speech(audio, threshold=threshold):
             self._emit_final("", secs, 0, stop_started, "no-speech", 0)
             self._join_preview_thread()
             return
@@ -1958,9 +1987,11 @@ class Server:
         # The final decode sees a shortened timeline: long thinking pauses
         # inside the speech and long quiet before or after it are what make
         # the model emit a spurious sentence break or invented words.
-        compressed = compress_internal_pauses(audio)
+        compressed = compress_internal_pauses(audio, threshold=threshold)
         pause_compressed = len(compressed) != len(audio)
-        decode_audio, lead_trimmed, tail_trimmed = trim_edge_silence(compressed)
+        decode_audio, lead_trimmed, tail_trimmed = trim_edge_silence(
+            compressed, threshold=threshold
+        )
         # Previews decoded the real timeline. One that spans a long internal
         # pause already carries the spurious break, and one that follows a
         # long leading silence may carry invented words ahead of the speech,

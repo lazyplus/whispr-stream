@@ -19,7 +19,7 @@ import asr_server  # noqa: E402
 
 def voice(seconds):
     samples = np.arange(int(seconds * asr_server.SAMPLE_RATE), dtype=np.float32)
-    return 0.04 * np.sin(2 * np.pi * 180 * samples / asr_server.SAMPLE_RATE)
+    return 0.06 * np.sin(2 * np.pi * 180 * samples / asr_server.SAMPLE_RATE)
 
 
 def silence(seconds):
@@ -257,7 +257,7 @@ class FinalizationTests(unittest.TestCase):
 
     def test_quiet_spoken_tail_updates_preview_and_final(self):
         # RMS ~= 0.017: above the speech floor, below the former silence ceiling.
-        quiet_tail = voice(0.2) * 0.6
+        quiet_tail = voice(0.2) * 0.4
         self.assertTrue(asr_server.has_speech(quiet_tail))
         server = self.make_server(["先打开", "先打开", "先打开设置"])
         events = self.preview(server, [voice(0.2), quiet_tail])
@@ -268,7 +268,7 @@ class FinalizationTests(unittest.TestCase):
         self.assertEqual(self.final(server)["text"], "先打开设置")
 
     def test_quiet_spoken_tail_at_release_gets_a_fresh_final(self):
-        quiet_tail = voice(0.2) * 0.6
+        quiet_tail = voice(0.2) * 0.4
         server = self.make_server(["先打开", "先打开", "先打开设置"])
         self.preview(server, [voice(0.2)])
         # Release before the preview thread has decoded the new, quieter word.
@@ -585,7 +585,7 @@ class PauseCompressionTests(unittest.TestCase):
 
     def test_quiet_speech_inside_a_gap_is_preserved(self):
         # RMS ~0.017 is speech-level for has_speech; it must break the run.
-        murmur = voice(0.4) * 0.6
+        murmur = voice(0.4) * 0.4
         audio = np.concatenate((voice(1.0), silence(1.0), murmur, silence(1.0), voice(1.0)))
         self.assertIs(asr_server.compress_internal_pauses(audio), audio)
 
