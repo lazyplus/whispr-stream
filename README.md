@@ -56,7 +56,9 @@ WhisprStream can transcribe what your Mac is playing — a video, a call, a podc
 
 ### Experimental optional models
 
-Source builds offer **Cohere Transcribe 2.0** in **Settings → Model**. If you already have a development engine, rerun `./setup-mac.sh` to install the updated MLX dependencies. Cohere runs locally with live previews and supports 14 languages. Model vocabulary prompting is available with Qwen and Whisper. You can also add a converted Cohere Nano checkpoint through **Add Custom Model…**.
+Source builds offer **Cohere Transcribe 2.0** in **Settings → Model**. If you already have a development engine, rerun `./setup-mac.sh` to install the updated MLX dependencies. Choose **Prepare** for 4-bit (~1.6 GB), 6-bit (~2.1 GB), or 8-bit (~2.6 GB). The first preparation downloads a pinned [CohereLabs BF16 checkpoint](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/9a3e4a35285e4d7a390bd632bc6a90c871fc7531) (~4.3 GB), verifies SHA-256 checksums, quantizes on Apple Silicon and selects the validated model. Allow up to 7.3 GB free for the first preparation. The three options share one source cache under `~/Library/Application Support/WhisprStream/Models`. **Remove BF16 Cache** keeps the prepared models. Another preparation will need the source download again. Existing community 6-bit installations remain available separately.
+
+Cohere runs locally with live previews and supports 14 languages. Model vocabulary prompting is available with Qwen and Whisper. You can also add a converted Cohere Nano checkpoint through **Add Custom Model…**.
 
 Cohere and custom Qwen3-ASR and MLX Whisper models are still under development. They are behind a compile-time feature gate and are not available in the public 1.0.6 build. Local source builds enable the experimental UI by default; use `ENABLE_OPTIONAL_MODELS=0 WhisprStream/build.sh` to reproduce the public behavior.
 

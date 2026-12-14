@@ -34,11 +34,13 @@ final class ModelDownloader: ObservableObject {
         return max(0, min(1.0, Double(received) / Double(total)))
     }
 
-    var isRunning: Bool { active != nil }
+    @Published private(set) var preparationStage: String?
+    @Published private(set) var clearingSource = false
+    var isRunning: Bool { active != nil || clearingSource }
     var isDownloading: Bool { phase == .downloading }
     var cleanupWillContinueDownload: Bool { continueAfterCleanup }
 
-    private enum ProcessMode { case preflight, cleanup, download }
+    private enum ProcessMode { case preflight, cleanup, download, clearSource }
     private var process: Process?
     private var processMode: ProcessMode?
     private var buffer = Data()
@@ -48,7 +50,7 @@ final class ModelDownloader: ObservableObject {
     var onFinish: ((ASRModel, Bool) -> Void)?
 
     func start(_ model: ASRModel) {
-        guard active == nil else { return }
+        guard !isRunning else { return }
         guard FeatureFlags.optionalModelsEnabled || model.isBuiltIn else {
             failure = "Custom speech models are not available in this version of WhisprStream."
             return
@@ -65,6 +67,10 @@ final class ModelDownloader: ObservableObject {
             return
         }
 
+        if let bits = model.preparationBits {
+            prepareCohere(model, operation: String(bits))
+            return
+        }
         Log.write("model: real download started for " + model.rawValue)
 
         guard let script = Bundle.main.url(forResource: "model_download", withExtension: "py") else {
@@ -92,6 +98,30 @@ final class ModelDownloader: ObservableObject {
         )
     }
 
+    func clearCohereSource() {
+        guard FeatureFlags.optionalModelsEnabled, !isRunning else { return }
+        prepareCohere(nil, operation: "clear")
+    }
+
+    private func prepareCohere(_ model: ASRModel?, operation: String) {
+        guard let script = Bundle.main.url(forResource: "cohere_prepare", withExtension: "py"),
+              let python = RuntimeManager.shared.executableURL else {
+            failure = "The Cohere preparation tool is unavailable."
+            return
+        }
+        active = model
+        clearingSource = model == nil
+        phase = clearingSource ? .cleaning : .downloading
+        failure = nil
+        preflight = nil
+        total = 0
+        received = 0
+        preparationStage = "Checking storage…"
+        runProcess(python: python, script: script,
+                   arguments: [ASRModel.modelsDirectory.path, operation],
+                   mode: clearingSource ? .clearSource : .download)
+    }
+
     func downloadAnyway() {
         guard let model = active, phase == .awaitingCleanup else { return }
         guard let preflight, preflight.availableBytes >= preflight.requiredBytes else {
@@ -111,7 +141,7 @@ final class ModelDownloader: ObservableObject {
     /// network request first.
     func requestCleanup(for model: ASRModel) {
         guard FeatureFlags.optionalModelsEnabled || model.isBuiltIn else { return }
-        guard active == nil, ModelCatalog.incompleteBytes(for: model) > 0 else { return }
+        guard !isRunning, ModelCatalog.incompleteBytes(for: model) > 0 else { return }
         active = model
         phase = .awaitingCleanup
         cleanupPrompt = model
@@ -143,6 +173,8 @@ final class ModelDownloader: ObservableObject {
     func cancel() {
         simulationTask?.cancel()
         simulationTask = nil
+        preparationStage = nil
+        clearingSource = false
         process?.terminate()
         process = nil
         processMode = nil
@@ -187,13 +219,17 @@ final class ModelDownloader: ObservableObject {
         process = proc
         buffer = Data()
 
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self, weak proc] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            Task { @MainActor in self?.ingest(data) }
+            Task { @MainActor [weak proc] in
+                guard let proc, self?.process === proc else { return }
+                self?.ingest(data)
+            }
         }
         proc.terminationHandler = { [weak self] process in
             Task { @MainActor in
+                guard self?.process === process else { return }
                 self?.finishProcess(ok: process.terminationStatus == 0)
             }
         }
@@ -205,6 +241,8 @@ final class ModelDownloader: ObservableObject {
             processMode = nil
             active = nil
             phase = .idle
+            clearingSource = false
+            preparationStage = nil
             failure = "Could not start the model operation"
         }
     }
@@ -245,6 +283,8 @@ final class ModelDownloader: ObservableObject {
                   let type = object["type"] as? String else { continue }
 
             switch type {
+            case "stage":
+                preparationStage = object["message"] as? String
             case "preflight":
                 preflight = Self.decodePreflight(object)
                 if let preflight {
@@ -284,6 +324,13 @@ final class ModelDownloader: ObservableObject {
         process = nil
         processMode = nil
 
+        preparationStage = nil
+        if mode == .clearSource {
+            clearingSource = false
+            phase = .idle
+            if !ok && failure == nil { failure = "Could not remove the BF16 cache." }
+            return
+        }
         guard let model = active else { return }
         switch mode {
         case .preflight:
@@ -337,7 +384,7 @@ final class ModelDownloader: ObservableObject {
             )
         case .download:
             finish(ok: ok)
-        case .none:
+        case .clearSource, .none:
             break
         }
     }

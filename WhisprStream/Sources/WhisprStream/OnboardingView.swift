@@ -159,7 +159,7 @@ struct OnboardingView: View {
                 case .checking:
                     ProgressView("Checking speech engine…")
                 case .checkingStorage:
-                    ProgressView("Checking storage…")
+                    ProgressView(modelDownloader.preparationStage ?? "Checking storage…")
                 case let .insufficientStorage(required, available):
                     VStack(spacing: 8) {
                         Text("Not enough storage").font(.headline)
@@ -214,12 +214,20 @@ struct OnboardingView: View {
         StepLayout(
             icon: "waveform.badge.mic",
             title: "Download a speech model",
-            blurb: "The engine runs the app. The model recognizes your voice, so it is downloaded separately and stays on your Mac."
+            blurb: FeatureFlags.optionalModelsEnabled
+                ? "The model stays on your Mac. Preparing Cohere uses a shared 4.3 GB download."
+                : "The speech model is downloaded separately and stays on your Mac."
         ) {
             VStack(spacing: 12) {
-                ForEach(ASRModel.allCases) { model in
-                    onboardingModelRow(model)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(ASRModel.allCases) { model in
+                            onboardingModelRow(model)
+                        }
+                    }
+                    .padding(.horizontal, 6)
                 }
+                .frame(maxHeight: 260)
 
                 if let preflight = modelDownloader.preflight,
                    modelDownloader.active != nil {
@@ -264,7 +272,7 @@ struct OnboardingView: View {
                             .background(Color.accentColor.opacity(0.13), in: Capsule())
                     }
                 }
-                Text("\(model.approximateSize) · \(model == .small ? "Fastest, recommended" : model == .large ? "Larger and slower" : "6-bit MLX")")
+                Text("\(model.approximateSize) · \(model == .small ? "Fastest, recommended" : model == .large ? "Larger and slower" : "MLX")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -277,7 +285,7 @@ struct OnboardingView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     } else {
-                        ProgressView("Checking storage…").controlSize(.small)
+                        ProgressView(modelDownloader.preparationStage ?? "Checking storage…").controlSize(.small)
                     }
                     Button("Cancel") { modelDownloader.cancel() }.controlSize(.small)
                 }
@@ -306,7 +314,7 @@ struct OnboardingView: View {
                 }
                 .disabled(settings.model == model)
             } else {
-                Button("Download") { modelDownloader.start(model) }
+                Button(model.preparationBits == nil ? "Download" : "Prepare") { modelDownloader.start(model) }
                     .disabled(modelDownloader.isRunning)
             }
         }

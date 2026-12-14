@@ -445,6 +445,7 @@ private struct ModelTab: View {
     @ObservedObject var settings: Settings
     @StateObject private var downloader = ModelDownloader()
     @State private var isAddingCustomModel = false
+    @State private var confirmSourceRemoval = false
 
     /// Bumped to force a re-read of the cache. Not a cache of the result:
     /// `TabView` builds more than one `ModelTab`, and `@State` filled by
@@ -468,6 +469,19 @@ private struct ModelTab: View {
                     )
                 }
                 if FeatureFlags.optionalModelsEnabled {
+                    if FileManager.default.fileExists(atPath: ASRModel.modelsDirectory
+                        .appendingPathComponent("Cohere-BF16").path) {
+                        Button("Remove BF16 Cache…") { confirmSourceRemoval = true }
+                            .disabled(downloader.isRunning)
+                            .confirmationDialog("Remove cached Cohere BF16 files?",
+                                                isPresented: $confirmSourceRemoval) {
+                                Button("Remove BF16 Cache", role: .destructive) {
+                                    downloader.clearCohereSource()
+                                }
+                            } message: {
+                                Text("Prepared models stay installed. Preparing another precision will download 4.3 GB again.")
+                            }
+                    }
                     Button {
                         isAddingCustomModel = true
                     } label: {
@@ -486,7 +500,7 @@ private struct ModelTab: View {
                     } else if let failure = downloader.failure {
                         Text(failure).foregroundStyle(.red)
                     } else if FeatureFlags.optionalModelsEnabled {
-                        Text("Switching models restarts the speech engine and reloads its weights. Add a compatible Qwen3-ASR, MLX Whisper, or Cohere Transcribe 2 repository, or use a converted model folder already on this Mac.")
+                        Text("Prepare downloads Cohere’s 4.3 GB BF16 weights once, converts them on this Mac and selects the new model. All three precisions share the source cache.")
                     } else {
                         Text("Switching models restarts the speech engine and reloads its weights.")
                     }
@@ -525,7 +539,10 @@ private struct ModelTab: View {
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification)) { _ in reloadToken &+= 1 }
         .task {
-            downloader.onFinish = { _, _ in reloadToken &+= 1 }
+            downloader.onFinish = { model, installed in
+                if installed && model.preparationBits != nil { settings.model = model }
+                reloadToken &+= 1
+            }
         }
         .sheet(isPresented: $isAddingCustomModel) {
             if FeatureFlags.optionalModelsEnabled {
@@ -618,7 +635,7 @@ private struct ModelRow: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ProgressView().controlSize(.small)
-                    Text("Starting…").font(.caption).foregroundStyle(.secondary)
+                    Text(downloader.preparationStage ?? "Starting…").font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Cancel") { downloader.cancel() }
                     .controlSize(.small)
@@ -652,7 +669,7 @@ private struct ModelRow: View {
             }
         } else if model.isDownloadable {
             VStack(alignment: .trailing, spacing: 3) {
-                Button("Download") { downloader.start(model) }
+                Button(model.preparationBits == nil ? "Download" : "Prepare") { downloader.start(model) }
                     .disabled(downloader.isRunning)
                 Text(sizeLabel).font(.caption).foregroundStyle(.secondary)
                 let incomplete = ModelCatalog.incompleteBytes(for: model)

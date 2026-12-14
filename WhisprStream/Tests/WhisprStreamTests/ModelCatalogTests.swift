@@ -4,6 +4,19 @@ import XCTest
 
 @MainActor
 final class ModelCatalogTests: XCTestCase {
+    func testPreparedModelsRoundTripAndRecognizeOldLocalFolder() throws {
+        guard FeatureFlags.optionalModelsEnabled else { return }
+        XCTAssertEqual(ASRModel.allCases.compactMap(\.preparationBits), [4, 6, 8])
+        for model in ASRModel.localCohere {
+            XCTAssertEqual(ASRModel(rawValue: model.location), model)
+            XCTAssertTrue(model.isBuiltIn && model.isDownloadable)
+            XCTAssertEqual(model.source, .local)
+        }
+        XCTAssertEqual(ASRModel.localCohere.first?.localURL?.lastPathComponent,
+                       "Cohere Transcribe 2.0 4-bit")
+        XCTAssertNil(ASRModel.cohere.preparationBits)
+    }
+
     func testBuiltInPreferenceAndCustomModelCodableRoundTrip() throws {
         XCTAssertEqual(
             ASRModel(rawValue: "Qwen/Qwen3-ASR-0.6B"),

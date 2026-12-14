@@ -189,6 +189,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/WhisprStream"
 cp "$UPDATE_INSTALLER" "$APP/Contents/Helpers/WhisprStreamUpdateInstaller"
 cp Resources/asr_server.py "$APP/Contents/Resources/"
+cp Resources/cohere_prepare.py "$APP/Contents/Resources/"
 cp Resources/model_download.py "$APP/Contents/Resources/"
 cp "$PROJECT_ROOT/asr_engine.py" "$APP/Contents/Resources/"
 
