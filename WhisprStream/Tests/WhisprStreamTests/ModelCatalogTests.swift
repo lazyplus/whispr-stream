@@ -14,7 +14,26 @@ final class ModelCatalogTests: XCTestCase {
         }
         XCTAssertEqual(ASRModel.localCohere.first?.localURL?.lastPathComponent,
                        "Cohere Transcribe 2.0 4-bit")
-        XCTAssertNil(ASRModel.cohere.preparationBits)
+        XCTAssertEqual(ASRModel.allCases.filter { $0.engine == .cohere }, ASRModel.localCohere)
+    }
+
+    func testRetiredBuiltInMigratesWithoutAddingCommunityRow() throws {
+        guard FeatureFlags.optionalModelsEnabled else { return }
+        let retired = ASRModel(engine: .cohere, source: .huggingFace,
+                               location: "mlx-community/cohere-transcribe-2.0-6bit")
+        for useJSON in [false, true] {
+            let suite = "WhisprStream.ModelCatalogTests." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(retired.location, forKey: "model")
+            if useJSON {
+                defaults.set(try JSONEncoder().encode(retired), forKey: "selectedModel.v2")
+            }
+            let settings = Settings(defaults: defaults)
+            XCTAssertEqual(settings.model.preparationBits, 6)
+            XCTAssertFalse(settings.availableModels.contains(retired))
+            XCTAssertEqual(Settings(defaults: defaults).model, settings.model)
+        }
     }
 
     func testBuiltInPreferenceAndCustomModelCodableRoundTrip() throws {

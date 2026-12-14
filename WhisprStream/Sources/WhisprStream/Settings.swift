@@ -706,12 +706,23 @@ final class Settings: ObservableObject {
             else { return [] }
             return values.filter { !$0.isBuiltIn }
         }()
+        // Migrate the retired built-in before the generic custom-model recovery
+        // below can reinsert it. Respect explicitly added repositories.
+        let retired = ASRModel(engine: .cohere, source: .huggingFace,
+                               location: "mlx-community/cohere-transcribe-2.0-6bit")
         let decodedSelection: ASRModel = {
             if let data = defaults.data(forKey: Keys.selectedModel),
                let value = try? JSONDecoder().decode(ASRModel.self, from: data) {
-                return value
+                if value != retired || decodedCustomModels.contains(value) { return value }
+            } else if defaults.string(forKey: Keys.model) != retired.location {
+                return ASRModel(rawValue: defaults.string(forKey: Keys.model) ?? "") ?? .small
             }
-            return ASRModel(rawValue: defaults.string(forKey: Keys.model) ?? "") ?? .small
+            guard FeatureFlags.optionalModelsEnabled,
+                  let local = ASRModel.localCohere.first(where: { $0.preparationBits == 6 })
+            else { return .small }
+            defaults.set(try? JSONEncoder().encode(local), forKey: Keys.selectedModel)
+            defaults.set(local.location, forKey: Keys.model)
+            return local
         }()
         var uniqueCustomModels: [ASRModel] = []
         for value in decodedCustomModels where !uniqueCustomModels.contains(value) {

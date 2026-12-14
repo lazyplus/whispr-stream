@@ -61,11 +61,6 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
         source: .huggingFace,
         location: "Qwen/Qwen3-ASR-1.7B"
     )
-    static let cohere = ASRModel(
-        engine: .cohere,
-        source: .huggingFace,
-        location: "mlx-community/cohere-transcribe-2.0-6bit"
-    )
     static let modelsDirectory = FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask
     )[0].appendingPathComponent("WhisprStream/Models", isDirectory: true)
@@ -80,13 +75,9 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
         return [4, 6, 8][index]
     }
 
-    static let allCases: [ASRModel] = {
-        guard FeatureFlags.optionalModelsEnabled else { return [.small, .large] }
-        var models = [small, large] + localCohere
-        // Keep already-installed community weights selectable on upgrades.
-        if ModelCatalog.state(for: cohere).isInstalled { models.append(cohere) }
-        return models
-    }()
+    static let allCases: [ASRModel] = FeatureFlags.optionalModelsEnabled
+        ? [small, large] + localCohere
+        : [small, large]
 
     /// Compatibility with the original enum-backed preference and call sites.
     init?(rawValue: String) {
@@ -110,7 +101,6 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
     var label: String {
         if self == .small { return "Qwen3-ASR 0.6B" }
         if self == .large { return "Qwen3-ASR 1.7B" }
-        if self == .cohere { return "Cohere Transcribe 2.0 6-bit (Community)" }
         let component = source == .local
             ? URL(fileURLWithPath: location).lastPathComponent
             : location.split(separator: "/").last.map(String.init) ?? location
@@ -125,7 +115,6 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
             return "Larger and slower; may improve difficult audio. Best with 16 GB or more unified memory."
         }
         if preparationBits != nil { return "Prepared locally from Cohere’s BF16 weights." }
-        if self == .cohere { return "Local transcription in 14 languages with 6-bit MLX weights." }
         return "\(engine.label) · \(location)"
     }
 
@@ -137,7 +126,6 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
         if let bits = preparationBits {
             return bits == 4 ? "~1.6 GB" : bits == 6 ? "~2.1 GB" : "~2.6 GB"
         }
-        if self == .cohere { return "~2.1 GB" }
         return source == .local ? "Local folder" : "Size checked before download"
     }
 
