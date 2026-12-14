@@ -623,7 +623,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             throw CocoaError(.fileNoSuchFile)
         }
 
-        let selectedModel = settings.model.isBuiltIn ? settings.model : .small
+        let selectedModel = (FeatureFlags.optionalModelsEnabled || settings.model.isBuiltIn)
+            ? settings.model : .small
         let model: String
         let engine: ASREngine
         let bits: Int

@@ -92,7 +92,7 @@ struct ASRModel: Codable, Hashable, Identifiable, CaseIterable {
     var label: String {
         if self == .small { return "Qwen3-ASR 0.6B" }
         if self == .large { return "Qwen3-ASR 1.7B" }
-        if self == .cohere { return "Cohere Transcribe 2.0" }
+        if self == .cohere { return "Cohere Transcribe 2.0 6-bit" }
         let component = source == .local
             ? URL(fileURLWithPath: location).lastPathComponent
             : location.split(separator: "/").last.map(String.init) ?? location
