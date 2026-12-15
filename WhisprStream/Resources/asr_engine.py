@@ -300,6 +300,101 @@ class WhisperSession:
         )
 
 
+# Initial bonus, per-token increment, maximum bonus, logit cutoff.
+_BIAS_PRESETS = {
+    "conservative": (0.5, 0.8, 3.0, 3.0),
+    "balanced": (1.5, 1.2, 6.0, 6.0),
+    "strong": (3.5, 1.5, 10.0, 10.0),
+}
+
+
+class _BiasTrie:
+    """Token transitions. One bonus per candidate, independent of fan-out."""
+    def __init__(self, paths=()):
+        self.children = {}
+        self.terminal = False
+        for path in paths:
+            node = self
+            for token in path:
+                if token not in node.children:
+                    node.children[token] = _BiasTrie()
+                node = node.children[token]
+            node.terminal = True
+
+    @classmethod
+    def from_text(cls, tokenizer, context):
+        special = tokenizer.get_added_tokens_decoder()
+        paths = set()
+        for line in context.splitlines():
+            term = line.strip()
+            if not term:
+                continue
+            ids = tokenizer.encode(term, add_special_tokens=False).ids
+            if not ids or any(i in special for i in ids):
+                continue
+            paths.add(tuple(ids))
+            # SentencePiece can prepend a standalone space to Han text.
+            if len(ids) > 1 and tokenizer.id_to_token(ids[0]) == "▁":
+                paths.remove(tuple(ids))
+                paths.add(tuple(ids[1:]))
+        return cls(paths)
+
+    def advance(self, active, token):
+        return [(node.children[token], depth + 1)
+                for node, depth in [(self, 0), *active] if token in node.children]
+
+    def bonuses(self, active, preset=_BIAS_PRESETS["conservative"]):
+        initial, increment, maximum, _ = preset
+        scores = {}
+        for node, depth in [(self, 0), *active]:
+            bonus = min(maximum, initial + increment * depth)
+            if node.terminal:
+                bonus *= 0.3
+            for token in node.children:
+                scores[token] = max(scores.get(token, 0), bonus)
+        return scores
+
+
+class _BiasedCohere:
+    """Per-generation view of mlx-audio's greedy v2 loop. No model mutation."""
+    def __init__(self, model, trie, strength="conservative"):
+        self.preset = _BIAS_PRESETS.get(strength, _BIAS_PRESETS["conservative"])
+        self.model_ref = model
+        self.trie = trie
+        self.active = []
+
+    def __getattr__(self, name):
+        return getattr(self.model_ref, name)
+
+    def generate(self, *args, **kwargs):
+        return type(self.model_ref).generate(self, *args, **kwargs)
+
+    def decode(self, ids, memory, valid, cache):
+        import mlx.core as mx
+
+        logits = self.model_ref.decode(ids, memory, valid, cache)
+        # Each chunk starts with a multi-token control sequence.
+        if ids.shape[1] > 1:
+            self.active = []
+        else:
+            self.active = self.trie.advance(self.active, int(ids.item()))
+        bonuses = self.trie.bonuses(self.active, self.preset)
+        bonuses.pop(self.config.eos_token_id, None)
+        if not bonuses:
+            return logits
+        scores = logits[:, -1:, :].astype(mx.float32)
+        idx = mx.array(list(bonuses))
+        selected = scores[:, :, idx]
+        peak = mx.max(scores, axis=-1, keepdims=True)
+        cutoff = self.preset[3]
+        gate = mx.clip((cutoff - (peak - selected)) / (cutoff - 1.0), 0.0, 1.0)
+        eos = scores[:, :, self.config.eos_token_id:self.config.eos_token_id + 1]
+        scores[:, :, idx] = selected + mx.where(
+            eos >= peak, 0.0, gate * mx.array(list(bonuses.values()))
+        )
+        return scores
+
+
 class CohereSession:
     """Expose Cohere Transcribe 2 through the sidecar's batch interface."""
 
@@ -320,6 +415,9 @@ class CohereSession:
             ) from error
 
         self._model = load(model_id)
+        self.bias_strength = "conservative"
+        self._bias_context = ""
+        self._bias_trie = _BiasTrie()
 
     def transcribe(
         self,
@@ -333,7 +431,14 @@ class CohereSession:
         code = WHISPER_LANGUAGE_CODES.get(hint, hint)
         if hint == "cantonese" or code not in self.LANGUAGE_CODES:
             code = None
-        result = self._model.generate(
+        model = self._model
+        if context and hasattr(model, "_tokenizer"):
+            if context != self._bias_context:
+                self._bias_trie = _BiasTrie.from_text(model._tokenizer, context)
+                self._bias_context = context
+            if self._bias_trie.children:
+                model = _BiasedCohere(model, self._bias_trie, self.bias_strength)
+        result = model.generate(
             audio, language=code, transcript_mode=self._transcript_mode, verbose=False,
         )
         return TranscriptionResult(text=result.text, language=code)

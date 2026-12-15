@@ -70,6 +70,15 @@ struct VocabularySection: View {
 
     var body: some View {
         Section {
+            if settings.model.engine == .cohere {
+                Picker("词典权重", selection: $settings.vocabularyStrength) {
+                    Text("保守").tag(Settings.VocabularyStrength.conservative)
+                    Text("均衡").tag(Settings.VocabularyStrength.balanced)
+                    Text("增强").tag(Settings.VocabularyStrength.strong)
+                }
+                .pickerStyle(.segmented)
+                .help("权重越高，越倾向于识别词典中的词，也越容易误改相近的发音。")
+            }
             entryRow
 
             if !terms.isEmpty {
