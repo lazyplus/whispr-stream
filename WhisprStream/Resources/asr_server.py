@@ -1949,6 +1949,14 @@ class Server:
             if len(self.buf) > cap:
                 self.buf = self.buf[-cap:]
 
+    def set_beam_search(self, enabled):
+        if self._cohere_session is None:
+            return
+        with self.lock:
+            if self._cohere_session.beam_search != enabled:
+                self._cohere_session.beam_search = enabled
+                self._context_revision += 1
+
     def set_vocabulary_strength(self, value):
         if self._cohere_session is None:
             return
@@ -2213,6 +2221,7 @@ def main() -> int:
             final_model_id=os.environ.get("WHISPR_FINAL_MODEL", ""),
             cohere_transcript_mode=os.environ.get("WHISPR_COHERE_TRANSCRIPT_MODE", "verbatim"),
         )
+        server.set_beam_search(os.environ.get("WHISPR_COHERE_BEAM") == "1")
         server.set_vocabulary_strength(os.environ.get("WHISPR_COHERE_BIAS"))
     except Exception as e:
         emit({"type": "error", "message": f"load: {e}"})
@@ -2234,6 +2243,8 @@ def main() -> int:
                 server.audio(msg["pcm"])
             elif cmd == "stop":
                 server.stop()
+            elif cmd == "beam_search":
+                server.set_beam_search(msg.get("enabled") is True)
             elif cmd == "vocabulary_strength":
                 server.set_vocabulary_strength(msg.get("value"))
             elif cmd == "context":

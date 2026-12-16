@@ -491,6 +491,15 @@ final class Settings: ObservableObject {
         case conservative, balanced, strong
     }
 
+    var onBeamSearchChange: ((Bool) -> Void)?
+    @Published var cohereBeamSearch: Bool {
+        didSet {
+            guard cohereBeamSearch != oldValue else { return }
+            defaults.set(cohereBeamSearch, forKey: Keys.cohereBeamSearch)
+            if model.engine == .cohere { onBeamSearchChange?(cohereBeamSearch) }
+        }
+    }
+
     var onVocabularyStrengthChange: ((String) -> Void)?
     @Published var vocabularyStrength: VocabularyStrength {
         didSet {
@@ -606,6 +615,7 @@ final class Settings: ObservableObject {
         static let voiceShortcuts = "voiceShortcuts.v1"
         static let model = "model"
         static let selectedModel = "selectedModel.v2"
+        static let cohereBeamSearch = "cohereBeamSearch"
         static let vocabularyStrength = "cohereVocabularyStrength"
         static let cohereCleanTranscript = "cohereCleanTranscript"
         static let largeModelForFinalText = "largeModelForFinalText.v1"
@@ -658,6 +668,7 @@ final class Settings: ObservableObject {
         copyToClipboard = defaults.object(forKey: Keys.copyToClipboard) as? Bool ?? true
         reviewUncertainWords = defaults.bool(forKey: Keys.reviewUncertainWords)
         learnFromCorrections = defaults.bool(forKey: Keys.learnFromCorrections)
+        cohereBeamSearch = defaults.bool(forKey: Keys.cohereBeamSearch)
         vocabularyStrength = VocabularyStrength(
             rawValue: defaults.string(forKey: Keys.vocabularyStrength) ?? ""
         ) ?? .conservative

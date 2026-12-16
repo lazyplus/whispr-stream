@@ -75,6 +75,7 @@ final class ASRService {
         learnedContext: String = "",
         finalModel: String? = nil,
         cohereCleanTranscript: Bool = false,
+        cohereBeamSearch: Bool = false,
         vocabularyStrength: String = "conservative"
     ) {
         startupTimeout = Self.startupTimeout(
@@ -100,6 +101,7 @@ final class ASRService {
                 ? "clean" : "verbatim",
             "WHISPR_BITS": String(bits),
             "WHISPR_CONTEXT": context,
+            "WHISPR_COHERE_BEAM": cohereBeamSearch ? "1" : "0",
             "WHISPR_COHERE_BIAS": vocabularyStrength,
             "WHISPR_LEARNED_CONTEXT": learnedContext,
             // Empty means one model for previews and the final text.
@@ -263,6 +265,10 @@ final class ASRService {
 
     /// Push edited vocabulary to the resident sidecar. The model is not reloaded,
     /// so this is cheap enough to call on every keystroke in Settings.
+    func setBeamSearch(_ enabled: Bool) {
+        send(["cmd": "beam_search", "enabled": enabled])
+    }
+
     func setVocabularyStrength(_ value: String) {
         send(["cmd": "vocabulary_strength", "value": value])
     }

@@ -308,6 +308,14 @@ _BIAS_PRESETS = {
 }
 
 
+# Beam only: (prefix proposal parameters, reward for a complete entry).
+_BEAM_PRESETS = {
+    "conservative": ((0.10, 0.10, 0.30, 5.0), 1.25),
+    "balanced": ((0.15, 0.15, 0.45, 8.0), 2.75),
+    "strong": ((0.20, 0.20, 0.60, 10.0), 4.50),
+}
+
+
 class _BiasTrie:
     """Token transitions. One bonus per candidate, independent of fan-out."""
     def __init__(self, paths=()):
@@ -357,8 +365,13 @@ class _BiasTrie:
 
 class _BiasedCohere:
     """Per-generation view of mlx-audio's greedy v2 loop. No model mutation."""
-    def __init__(self, model, trie, strength="conservative"):
-        self.preset = _BIAS_PRESETS.get(strength, _BIAS_PRESETS["conservative"])
+    def __init__(self, model, trie, strength="conservative", beam_search=False):
+        self.beam_search = beam_search
+        if beam_search:
+            self.preset, self.reward = _BEAM_PRESETS.get(strength, _BEAM_PRESETS["conservative"])
+        else:
+            self.preset = _BIAS_PRESETS.get(strength, _BIAS_PRESETS["conservative"])
+            self.reward = 0.0
         self.model_ref = model
         self.trie = trie
         self.active = []
@@ -378,19 +391,109 @@ class _BiasedCohere:
             self.active = []
         else:
             self.active = self.trie.advance(self.active, int(ids.item()))
-        bonuses = self.trie.bonuses(self.active, self.preset)
+        bonuses = self._proposals(self.active)
         bonuses.pop(self.config.eos_token_id, None)
         if not bonuses:
             return logits
-        scores = logits[:, -1:, :].astype(mx.float32)
+        raw = logits[0, -1].astype(mx.float32)
+        scores = self._adjust(raw, bonuses)
+        if self.beam_search:
+            scores = self._search(raw, scores, memory, valid, cache, bonuses)
+        return scores[None, None, :]
+
+    def _proposals(self, active, earned=False):
+        bonuses = self.trie.bonuses(active, self.preset)
+        if self.beam_search and not earned:
+            # Let a completing edge compete before top-k pruning. Rank paths
+            # using raw log probabilities so this reward is counted only once.
+            for node, _ in [(self.trie, 0), *active]:
+                for token, child in node.children.items():
+                    if child.terminal:
+                        bonuses[token] = self.reward
+        return bonuses
+
+    @staticmethod
+    def _fork(cache):
+        # KVCache.state exposes only the populated prefix. The next append
+        # allocates new space. Cross-attention projections are read-only.
+        layers = []
+        for layer in cache:
+            source = layer["self"]
+            clone = type(source)()
+            clone.state = source.state
+            layers.append({"self": clone, "cross": layer["cross"]})
+        return layers
+
+    def _search(self, raw, adjusted, memory, valid, cache, bonuses):
+        import mlx.core as mx
+
+        eos = self.config.eos_token_id
+        best = int(mx.argmax(raw).item())
+        if best == eos:
+            return raw
+        # Reserve the second slot for the best competing vocabulary edge.
+        others = [t for t in bonuses if t != best]
+        if not others:
+            return adjusted
+        options = mx.array(others)
+        rival = others[int(mx.argmax(adjusted[options]).item())]
+        if (raw[best] - raw[rival]).item() >= self.preset[3]:
+            return adjusted
+
+        # Each hypothesis retains raw log probability separately. Partial
+        # prefix bonuses only affect pruning, never the final score.
+        reward = self.reward
+        def extend(parent, token, logp, state):
+            path, score, active, earned, _ = parent
+            active = self.trie.advance(active, token)
+            if any(node.terminal for node, _ in active):
+                earned = reward  # at most one completion per local window
+            return path + (token,), score + logp, active, earned, state
+
+        def rank(h, partial=False):
+            path, score, active, earned, _ = h
+            depth = max((d for node, d in active if node.children), default=0)
+            temporary = min(self.preset[2], depth * self.preset[1]) if partial else 0
+            return score + max(earned, temporary)
+
+        root = ((), 0.0, self.active, 0.0, cache)
+        lp = raw - mx.logsumexp(raw)
+        beams = [extend(root, t, lp[t].item(), cache) for t in (best, rival)]
+        for step in range(3):
+            candidates = []
+            for h in beams:
+                path, _, active, earned, state = h
+                if path[-1] == eos:
+                    candidates.append(h)
+                    continue
+                fork = self._fork(state)
+                row = self.model_ref.decode(mx.array([[path[-1]]]), memory, valid, fork)
+                row = row[0, -1].astype(mx.float32)
+                lp = row - mx.logsumexp(row)
+                weighted = self._adjust(row, self._proposals(active, earned))
+                top = mx.argpartition(-weighted, kth=1)[:2]
+                for token, prob in zip(top.tolist(), lp[top].tolist()):
+                    candidates.append(extend(h, token, prob, fork))
+            beams = sorted(candidates, key=lambda h: rank(h, step < 2), reverse=True)[:2]
+            if len({h[0][0] for h in beams}) == 1 or all(h[0][-1] == eos for h in beams):
+                break
+        # Commit only the first token. The normal decoder owns the live cache.
+        winner = max(beams, key=rank)[0][0]
+        return mx.where(mx.arange(raw.size) == winner, raw, -float("inf"))
+
+    def _adjust(self, raw, bonuses):
+        import mlx.core as mx
+
+        bonuses.pop(self.config.eos_token_id, None)
+        if not bonuses:
+            return raw
+        scores = mx.array(raw)
         idx = mx.array(list(bonuses))
-        selected = scores[:, :, idx]
-        peak = mx.max(scores, axis=-1, keepdims=True)
+        peak = mx.max(raw)
         cutoff = self.preset[3]
-        gate = mx.clip((cutoff - (peak - selected)) / (cutoff - 1.0), 0.0, 1.0)
-        eos = scores[:, :, self.config.eos_token_id:self.config.eos_token_id + 1]
-        scores[:, :, idx] = selected + mx.where(
-            eos >= peak, 0.0, gate * mx.array(list(bonuses.values()))
+        gate = mx.clip((cutoff - (peak - raw[idx])) / (cutoff - 1.0), 0.0, 1.0)
+        scores[idx] = raw[idx] + mx.where(
+            raw[self.config.eos_token_id] >= peak, 0.0, gate * mx.array(list(bonuses.values()))
         )
         return scores
 
@@ -415,6 +518,7 @@ class CohereSession:
             ) from error
 
         self._model = load(model_id)
+        self.beam_search = False
         self.bias_strength = "conservative"
         self._bias_context = ""
         self._bias_trie = _BiasTrie()
@@ -437,7 +541,7 @@ class CohereSession:
                 self._bias_trie = _BiasTrie.from_text(model._tokenizer, context)
                 self._bias_context = context
             if self._bias_trie.children:
-                model = _BiasedCohere(model, self._bias_trie, self.bias_strength)
+                model = _BiasedCohere(model, self._bias_trie, self.bias_strength, self.beam_search)
         result = model.generate(
             audio, language=code, transcript_mode=self._transcript_mode, verbose=False,
         )

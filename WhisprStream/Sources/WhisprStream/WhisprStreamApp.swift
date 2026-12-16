@@ -525,6 +525,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotkey.setSuspendedForShortcutCapture(capturing)
         }
         hotkey.setSuspendedForShortcutCapture(settings.isCapturingTriggerShortcut)
+        settings.onBeamSearchChange = { [weak self] enabled in
+            self?.asr?.setBeamSearch(enabled)
+        }
         settings.onVocabularyStrengthChange = { [weak self] value in
             self?.asr?.setVocabularyStrength(value)
         }
@@ -657,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ? settings.finalTextModel?.rawValue
                 : nil,
             cohereCleanTranscript: settings.cohereCleanTranscript,
+            cohereBeamSearch: settings.cohereBeamSearch,
             vocabularyStrength: settings.vocabularyStrength.rawValue
         )
     }

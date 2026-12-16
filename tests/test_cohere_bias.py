@@ -78,3 +78,61 @@ def test_live_strength_and_preview_revision():
     assert server._context_revision == 2
     server.set_vocabulary_strength("invalid")
     assert server._cohere_session.bias_strength == "conservative"
+
+
+def test_beam_live_switch():
+    import threading
+    server = Server.__new__(Server)
+    server.lock = threading.Lock()
+    server._context_revision = 0
+    server._cohere_session = SimpleNamespace(beam_search=False)
+    for value in (True, True, False):
+        server.set_beam_search(value)
+        assert server._cohere_session.beam_search is value
+    assert server._context_revision == 2
+
+
+def test_beam_lookahead_and_eos():
+    mx = pytest.importorskip("mlx.core")
+    from mlx_audio.lm.models.cache import KVCache
+    cache = [{"self": KVCache(), "cross": None}]
+    calls = []
+
+    def decode(ids, memory, valid, layers):
+        calls.append(ids.tolist())
+        kv = layers[0]["self"]
+        x = mx.ones((1, 1, ids.shape[1], 2))
+        kv.update_and_fetch(x, x)
+        if ids.shape[1] > 1:
+            row = [5., 4.3, 0., 0., 0.]
+        elif ids.item() == 1:
+            row = [0., 0., 9., 0., 0.]
+        elif ids.item() == 2:
+            row = [0., 0., 0., 0., 9.]
+        else:
+            row = [1., 1., 1., 1., 0.]
+        return mx.array([[row]])
+
+    model = SimpleNamespace(config=SimpleNamespace(eos_token_id=4), decode=decode)
+    view = _BiasedCohere(model, _BiasTrie([[1, 2]]), beam_search=True)
+    assert view.decode(mx.array([[7, 8]]), None, None, cache).argmax().item() == 1
+    assert cache[0]["self"].offset == 2
+    assert [[0]] in calls and [[1]] in calls
+    calls.clear()
+    assert view.decode(mx.array([[2]]), None, None, cache).argmax().item() == 4
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("strength,expected", [
+    ("conservative", 0), ("balanced", 1), ("strong", 1),
+])
+def test_beam_completion_only(strength, expected):
+    mx = pytest.importorskip("mlx.core")
+    def decode(ids, memory, valid, cache):
+        # Identical future evidence. Only a full entry can offset a 2-point gap.
+        row = [5., 3., 0., 0.] if ids.shape[1] > 1 else [0., 0., 0., 9.]
+        return mx.array([[row]])
+    model = SimpleNamespace(config=SimpleNamespace(eos_token_id=3), decode=decode)
+    for path, winner in [([1], expected), ([1, 2], 0)]:
+        view = _BiasedCohere(model, _BiasTrie([path]), strength, True)
+        assert view.decode(mx.array([[7, 8]]), None, None, []).argmax().item() == winner
