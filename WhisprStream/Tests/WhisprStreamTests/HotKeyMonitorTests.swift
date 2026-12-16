@@ -630,6 +630,35 @@ final class HotKeyMonitorTests: XCTestCase {
         XCTAssertFalse(monitor.shouldConsume(try primaryEvent(type: .keyDown, modifiers: [], keyCode: 109)))
     }
 
+    func testEnqueuedTapEventsDeliverUntilGenerationChanges() throws {
+        let shortcut = TriggerShortcut(keyCode: 109, modifiers: [], key: .function(number: 10))
+        let monitor = HotKeyMonitor(shortcut: shortcut, mode: .hold)
+        var starts = 0
+        var stops = 0
+        monitor.onStart = { starts += 1; return true }
+        monitor.onStop = { stops += 1 }
+
+        monitor.enqueueTapEvent(try primaryEvent(type: .keyDown, modifiers: [], keyCode: 109))
+        monitor.enqueueTapEvent(try primaryEvent(type: .keyUp, modifiers: [], keyCode: 109))
+
+        let delivered = expectation(description: "queued tap events delivered")
+        DispatchQueue.main.async { delivered.fulfill() }
+        wait(for: [delivered], timeout: 1)
+
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(stops, 1)
+
+        monitor.enqueueTapEvent(try primaryEvent(type: .keyDown, modifiers: [], keyCode: 109))
+        monitor.stop()
+
+        let dropped = expectation(description: "stale tap event dropped after stop")
+        DispatchQueue.main.async { dropped.fulfill() }
+        wait(for: [dropped], timeout: 1)
+
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(stops, 1)
+    }
+
     private var semicolonShortcut: TriggerShortcut {
         TriggerShortcut(
             keyCode: 41,
