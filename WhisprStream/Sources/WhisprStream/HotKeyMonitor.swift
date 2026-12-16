@@ -12,6 +12,8 @@ final class HotKeyMonitor {
     private var cancelShortcut: TriggerShortcut?
 
     private var tap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private var tapGeneration: UInt64 = 0
     private var consumedKeys = Set<UInt16>()
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -300,25 +302,40 @@ final class HotKeyMonitor {
                 guard let input = NSEvent(cgEvent: event) else { return original }
                 let consume = monitor.shouldConsume(input)
                 // Keep audio startup and transcription off the tap callback.
-                DispatchQueue.main.async { [weak monitor, weak port = monitor.tap] in
-                    guard let port, monitor?.tap === port else { return }
-                    monitor?.handle(input)
-                }
+                monitor.enqueueTapEvent(input)
                 return consume ? nil : original
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else { return false }
+        tapGeneration &+= 1
         tap = port
         let source = CFMachPortCreateRunLoopSource(nil, port, 0)
+        runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
         return true
     }
 
+    func enqueueTapEvent(_ event: NSEvent) {
+        let generation = tapGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tapGeneration == generation else { return }
+            self.handle(event)
+        }
+    }
+
     deinit { removeMonitors() }
 
     private func removeMonitors() {
-        if let tap { CFMachPortInvalidate(tap) }
+        tapGeneration &+= 1
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        }
         tap = nil
+        runLoopSource = nil
         consumedKeys.removeAll()
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
