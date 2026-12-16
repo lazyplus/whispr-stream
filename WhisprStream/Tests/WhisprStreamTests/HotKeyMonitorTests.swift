@@ -607,6 +607,29 @@ final class HotKeyMonitorTests: XCTestCase {
         ))
     }
 
+    func testConsumeBareF10ThroughRelease() throws {
+        let shortcut = TriggerShortcut(keyCode: 109, modifiers: [], key: .function(number: 10))
+        let monitor = HotKeyMonitor(shortcut: shortcut, mode: .hold)
+        var actions = [String]()
+        monitor.onStart = { actions.append("start"); return true }
+        monitor.onStop = { actions.append("stop") }
+        XCTAssertFalse(monitor.shouldConsume(try primaryEvent(type: .keyDown, modifiers: .shift, keyCode: 109)))
+        XCTAssertFalse(monitor.shouldConsume(try primaryEvent(type: .keyUp, modifiers: [], keyCode: 109)))
+        XCTAssertFalse(monitor.shouldConsume(try markedEvent(type: .keyDown, keyCode: 109, flags: [])))
+        XCTAssertFalse(monitor.shouldConsume(try primaryEvent(type: .keyDown, modifiers: [])))
+        for event in [
+            try primaryEvent(type: .keyDown, modifiers: .function, keyCode: 109),
+            try primaryEvent(type: .keyDown, modifiers: .function, keyCode: 109, isARepeat: true),
+            try primaryEvent(type: .keyUp, modifiers: .shift, keyCode: 109)
+        ] {
+            XCTAssertTrue(monitor.shouldConsume(event))
+            monitor.handle(event)
+        }
+        XCTAssertEqual(actions, ["start", "stop"])
+        monitor.suspend()
+        XCTAssertFalse(monitor.shouldConsume(try primaryEvent(type: .keyDown, modifiers: [], keyCode: 109)))
+    }
+
     private var semicolonShortcut: TriggerShortcut {
         TriggerShortcut(
             keyCode: 41,

@@ -11,6 +11,8 @@ final class HotKeyMonitor {
     private var mode: ActivationMode
     private var cancelShortcut: TriggerShortcut?
 
+    private var tap: CFMachPort?
+    private var consumedKeys = Set<UInt16>()
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var pressedShortcuts: Set<TriggerShortcut> = []
@@ -46,6 +48,13 @@ final class HotKeyMonitor {
     func start() {
         guard !isSuspended else { return }
         removeMonitors()
+        if shortcuts.contains(where: { shortcut in
+            if case .modifier = shortcut.key { return false }
+            return true
+        }) {
+            if installTap() { return }
+            NSLog("Whispr Stream cannot intercept shortcuts. Check Accessibility permission. Using observation only.")
+        }
         let eventMask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
         let handler: (NSEvent) -> Void = { [weak self] event in self?.handle(event) }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(
@@ -253,7 +262,64 @@ final class HotKeyMonitor {
         onStop?()
     }
 
+    // Match on the initial press. Keep ownership through repeats and release,
+    // even if the user releases a chord modifier first.
+    func shouldConsume(_ event: NSEvent) -> Bool {
+        guard !isSuspended, !SyntheticInputEvent.wasGeneratedByWhisprStream(event) else { return false }
+        switch event.type {
+        case .keyDown:
+            if event.isARepeat { return consumedKeys.contains(event.keyCode) }
+            let modifiers = TriggerModifiers(event.modifierFlags)
+            guard shortcuts.contains(where: {
+                if case .modifier = $0.key { return false }
+                return $0.keyCode == event.keyCode && $0.modifiers == modifiers
+            }) else { return false }
+            consumedKeys.insert(event.keyCode)
+            return true
+        case .keyUp:
+            return consumedKeys.remove(event.keyCode) != nil
+        default:
+            return false
+        }
+    }
+
+    private func installTap() -> Bool {
+        let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) {
+            $0 | (1 << $1.rawValue)
+        }
+        guard let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: mask, callback: { _, type, event, context in
+                let original = Unmanaged.passUnretained(event)
+                guard let context else { return original }
+                let monitor = Unmanaged<HotKeyMonitor>.fromOpaque(context).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let port = monitor.tap { CGEvent.tapEnable(tap: port, enable: true) }
+                    return original
+                }
+                guard let input = NSEvent(cgEvent: event) else { return original }
+                let consume = monitor.shouldConsume(input)
+                // Keep audio startup and transcription off the tap callback.
+                DispatchQueue.main.async { [weak monitor, weak port = monitor.tap] in
+                    guard let port, monitor?.tap === port else { return }
+                    monitor?.handle(input)
+                }
+                return consume ? nil : original
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else { return false }
+        tap = port
+        let source = CFMachPortCreateRunLoopSource(nil, port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        return true
+    }
+
+    deinit { removeMonitors() }
+
     private func removeMonitors() {
+        if let tap { CFMachPortInvalidate(tap) }
+        tap = nil
+        consumedKeys.removeAll()
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         globalMonitor = nil
