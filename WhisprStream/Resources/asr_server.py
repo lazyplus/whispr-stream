@@ -1198,6 +1198,7 @@ class Server:
         cohere_options = {"cohere_transcript_mode": cohere_transcript_mode} if engine == "cohere" else {}
         self.session, load_secs = build_session(model_id, bits, engine=engine, **cohere_options)
         # Sessions (by identity) that decode without any vocabulary prompt.
+        self._cohere_session = self.session if engine == "cohere" else None
         self._promptless_sessions: set[int] = set()
         if engine == "cohere" or (
             engine == "qwen3" and model_translates_with_context(model_id)
@@ -1282,6 +1283,9 @@ class Server:
         prompt = "\n".join(part for part in (context, learned) if part)
         if self._is_promptless(session):
             prompt = ""
+        # Cohere interprets explicit terms as logit biases, never prompt tokens.
+        if (session or self.session) is getattr(self, "_cohere_session", None):
+            prompt = context
         kw = {"context": prompt} if prompt else {}
         if language:
             kw["language"] = language
@@ -1385,8 +1389,8 @@ class Server:
         the two transcripts align word for word.
         """
         if self._is_promptless(session):
-            # The decode was never prompted, so there is no prompted word to
-            # verify and a second decode would only repeat the first. Only
+            # No text prompt was used. Cohere may have logit bias. Skip the
+            # prompt-specific verification pass. Only
             # the spelling of a clear vocabulary variant is restored.
             canonical = canonicalize_context_variants(result.text, context)
             if canonical != result.text:
@@ -1945,6 +1949,24 @@ class Server:
             if len(self.buf) > cap:
                 self.buf = self.buf[-cap:]
 
+    def set_beam_search(self, enabled):
+        if self._cohere_session is None:
+            return
+        with self.lock:
+            if self._cohere_session.beam_search != enabled:
+                self._cohere_session.beam_search = enabled
+                self._context_revision += 1
+
+    def set_vocabulary_strength(self, value):
+        if self._cohere_session is None:
+            return
+        if value not in ("conservative", "balanced", "strong"):
+            value = "conservative"
+        with self.lock:
+            if self._cohere_session.bias_strength != value:
+                self._cohere_session.bias_strength = value
+                self._context_revision += 1
+
     def set_context(self, text: str) -> None:
         """Update the vocabulary bias without reloading the model.
 
@@ -2199,6 +2221,8 @@ def main() -> int:
             final_model_id=os.environ.get("WHISPR_FINAL_MODEL", ""),
             cohere_transcript_mode=os.environ.get("WHISPR_COHERE_TRANSCRIPT_MODE", "verbatim"),
         )
+        server.set_beam_search(os.environ.get("WHISPR_COHERE_BEAM") == "1")
+        server.set_vocabulary_strength(os.environ.get("WHISPR_COHERE_BIAS"))
     except Exception as e:
         emit({"type": "error", "message": f"load: {e}"})
         return 1
@@ -2219,6 +2243,10 @@ def main() -> int:
                 server.audio(msg["pcm"])
             elif cmd == "stop":
                 server.stop()
+            elif cmd == "beam_search":
+                server.set_beam_search(msg.get("enabled") is True)
+            elif cmd == "vocabulary_strength":
+                server.set_vocabulary_strength(msg.get("value"))
             elif cmd == "context":
                 server.set_context(msg.get("text", ""))
             elif cmd == "learned_context":

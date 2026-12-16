@@ -487,6 +487,30 @@ final class Settings: ObservableObject {
         }
     }
 
+    enum VocabularyStrength: String {
+        case conservative, balanced, strong
+    }
+
+    var onBeamSearchChange: ((Bool) -> Void)?
+    @Published var cohereBeamSearch: Bool {
+        didSet {
+            guard cohereBeamSearch != oldValue else { return }
+            defaults.set(cohereBeamSearch, forKey: Keys.cohereBeamSearch)
+            if model.engine == .cohere { onBeamSearchChange?(cohereBeamSearch) }
+        }
+    }
+
+    var onVocabularyStrengthChange: ((String) -> Void)?
+    @Published var vocabularyStrength: VocabularyStrength {
+        didSet {
+            guard vocabularyStrength != oldValue else { return }
+            defaults.set(vocabularyStrength.rawValue, forKey: Keys.vocabularyStrength)
+            if model.engine == .cohere {
+                onVocabularyStrengthChange?(vocabularyStrength.rawValue)
+            }
+        }
+    }
+
     @Published var cohereCleanTranscript: Bool {
         didSet {
             guard cohereCleanTranscript != oldValue else { return }
@@ -591,6 +615,8 @@ final class Settings: ObservableObject {
         static let voiceShortcuts = "voiceShortcuts.v1"
         static let model = "model"
         static let selectedModel = "selectedModel.v2"
+        static let cohereBeamSearch = "cohereBeamSearch"
+        static let vocabularyStrength = "cohereVocabularyStrength"
         static let cohereCleanTranscript = "cohereCleanTranscript"
         static let largeModelForFinalText = "largeModelForFinalText.v1"
         static let customModels = "customModels.v1"
@@ -642,6 +668,10 @@ final class Settings: ObservableObject {
         copyToClipboard = defaults.object(forKey: Keys.copyToClipboard) as? Bool ?? true
         reviewUncertainWords = defaults.bool(forKey: Keys.reviewUncertainWords)
         learnFromCorrections = defaults.bool(forKey: Keys.learnFromCorrections)
+        cohereBeamSearch = defaults.bool(forKey: Keys.cohereBeamSearch)
+        vocabularyStrength = VocabularyStrength(
+            rawValue: defaults.string(forKey: Keys.vocabularyStrength) ?? ""
+        ) ?? .conservative
         cohereCleanTranscript = defaults.bool(forKey: Keys.cohereCleanTranscript)
         largeModelForFinalText = defaults.bool(forKey: Keys.largeModelForFinalText)
         captureCorrections = defaults.bool(forKey: Keys.captureCorrections)

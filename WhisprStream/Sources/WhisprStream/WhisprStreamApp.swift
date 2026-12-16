@@ -525,6 +525,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotkey.setSuspendedForShortcutCapture(capturing)
         }
         hotkey.setSuspendedForShortcutCapture(settings.isCapturingTriggerShortcut)
+        settings.onBeamSearchChange = { [weak self] enabled in
+            self?.asr?.setBeamSearch(enabled)
+        }
+        settings.onVocabularyStrengthChange = { [weak self] value in
+            self?.asr?.setVocabularyStrength(value)
+        }
         settings.onContextChange = { [weak self] terms in self?.asr?.setContext(terms) }
         settings.onLearningChange = { [weak self] in self?.refreshLearnedContext() }
         CorrectionStore.shared.onChange = { [weak self] in self?.refreshLearnedContext() }
@@ -653,7 +659,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             finalModel: engine == .qwen3 && model == ASRModel.small.rawValue
                 ? settings.finalTextModel?.rawValue
                 : nil,
-            cohereCleanTranscript: settings.cohereCleanTranscript
+            cohereCleanTranscript: settings.cohereCleanTranscript,
+            cohereBeamSearch: settings.cohereBeamSearch,
+            vocabularyStrength: settings.vocabularyStrength.rawValue
         )
     }
 
