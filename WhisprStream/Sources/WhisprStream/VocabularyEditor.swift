@@ -71,15 +71,15 @@ struct VocabularySection: View {
     var body: some View {
         Section {
             if settings.model.engine == .cohere {
-                Toggle("词典 Beam Search", isOn: $settings.cohereBeamSearch)
-                    .help("遇到相近的词典候选时比较两条路径，可能增加识别延迟。")
-                Picker("词典权重", selection: $settings.vocabularyStrength) {
-                    Text("保守").tag(Settings.VocabularyStrength.conservative)
-                    Text("均衡").tag(Settings.VocabularyStrength.balanced)
-                    Text("增强").tag(Settings.VocabularyStrength.strong)
+                Toggle("Use Beam Search", isOn: $settings.cohereBeamSearch)
+                    .help("Compare two possible transcriptions when a vocabulary term is a close match. This may slow down transcription.")
+                Picker("Vocabulary strength", selection: $settings.vocabularyStrength) {
+                    Text("Conservative").tag(Settings.VocabularyStrength.conservative)
+                    Text("Balanced").tag(Settings.VocabularyStrength.balanced)
+                    Text("Strong").tag(Settings.VocabularyStrength.strong)
                 }
                 .pickerStyle(.segmented)
-                .help("权重越高，越倾向于识别词典中的词，也越容易误改相近的发音。")
+                .help("Higher settings favor vocabulary terms but may replace similar-sounding words by mistake.")
             }
             entryRow
 
