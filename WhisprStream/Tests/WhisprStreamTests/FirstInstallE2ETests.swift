@@ -161,7 +161,7 @@ final class FirstInstallE2ETests: XCTestCase {
             runtimeDirectory: destination, expectedDigest: pins.contentSHA256
         ) else { return XCTFail("installed runtime failed the app's integrity check") }
 
-        let python = destination.appendingPathComponent("bin/python3.12")
+        let python = destination.appendingPathComponent("bin/python3")
         let (unsanitizedStatus, health) = withHostilePythonEnvironment {
             XCTAssertNotNil(ProcessInfo.processInfo.environment["PYTHONHOME"],
                             "the hostile environment must be visible to the app's code")

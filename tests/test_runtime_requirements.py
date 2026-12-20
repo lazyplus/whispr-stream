@@ -94,3 +94,12 @@ def test_bundled_and_development_engine_sources_stay_in_sync():
     assert (ROOT / "asr_engine.py").read_bytes() == (
         ROOT / "WhisprStream/Resources/asr_engine.py"
     ).read_bytes()
+
+
+def test_python315_lock_matches_direct_requirements():
+    versions = locked_requirement_versions(ROOT / "requirements-macos-arm64-cp315.lock")
+    for requirement in read_requirements(ROOT / "requirements-macos-arm64.txt"):
+        if requirement.marker is None or requirement.marker.evaluate({"python_version": "3.15"}):
+            assert versions[requirement.name] in requirement.specifier
+    assert "torch" not in versions
+    assert "mlx-whisper" not in versions

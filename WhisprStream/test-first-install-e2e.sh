@@ -174,7 +174,7 @@ set -e
 [ "$SWIFT_STATUS" -eq 0 ] || fail "FirstInstallE2ETests failed (log: $SWIFT_LOG)"
 ! grep -q "skipped" "$SWIFT_LOG" || fail "FirstInstallE2ETests skipped a case; every input was provided"
 RUNTIME_DIR="$SUPPORT/WhisprStream/Runtime"
-[ -x "$RUNTIME_DIR/bin/python3.12" ] || fail "installer left no runtime at $RUNTIME_DIR"
+[ -x "$RUNTIME_DIR/bin/python3" ] || fail "installer left no runtime at $RUNTIME_DIR"
 hdiutil detach "$SMALL_VOLUME" -quiet && SMALL_VOLUME=""
 pass "runtime installed by RuntimeManager.installArchive at a fresh Application Support"
 

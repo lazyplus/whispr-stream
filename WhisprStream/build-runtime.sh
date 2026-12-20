@@ -1,7 +1,7 @@
 #!/bin/bash
 # Create the separately downloadable Apple-silicon Python/MLX runtime.
 #
-# SOURCE_PYTHON must come from a relocatable, standalone CPython 3.12
+# SOURCE_PYTHON must come from a relocatable, standalone CPython 3.12+
 # distribution (for example python-build-standalone). Do not point it at a
 # Homebrew Python or a venv: those refer back to paths which do not exist on a
 # user's Mac after the archive is extracted.
@@ -9,7 +9,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 PROJECT_ROOT="$(cd .. && pwd)"
-SOURCE_PYTHON="${SOURCE_PYTHON:?set SOURCE_PYTHON to a standalone Python 3.12 executable}"
+SOURCE_PYTHON="${SOURCE_PYTHON:?set SOURCE_PYTHON to a standalone Python 3.12+ executable}"
 RUNTIME_VERSION="${RUNTIME_VERSION:-${VERSION:?set RUNTIME_VERSION, e.g. 1.0.0}}"
 OUTPUT="${OUTPUT:-$PROJECT_ROOT/WhisprStream-runtime-$RUNTIME_VERSION-arm64.zip}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
@@ -50,11 +50,20 @@ if [ "$RELEASE" = "1" ] && ! [[ "$PINNED_SIGNING_CERT_SHA1" =~ ^[0-9a-f]{40}$ ]]
 fi
 
 PYTHON_VERSION="$($SOURCE_PYTHON -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
-if [ "$PYTHON_VERSION" != "3.12" ]; then
-    echo "error: runtime requires Python 3.12 (found $PYTHON_VERSION)" >&2
+if ! "$SOURCE_PYTHON" -c 'import sys; sys.exit(sys.implementation.name != "cpython" or sys.version_info[:2] < (3, 12))'; then
+    echo "error: runtime requires CPython 3.12+ (found $PYTHON_VERSION)" >&2
     exit 1
 fi
 
+ABI="cp${PYTHON_VERSION/./}"
+LOCK="$PROJECT_ROOT/requirements-macos-arm64.lock"
+if [ "$PYTHON_VERSION" != "3.12" ]; then
+    LOCK="$PROJECT_ROOT/requirements-macos-arm64-$ABI.lock"
+fi
+if [ ! -f "$LOCK" ]; then
+    echo "error: generate and review $LOCK with WhisprStream/lock-runtime.py first" >&2
+    exit 1
+fi
 SOURCE_PREFIX="$($SOURCE_PYTHON -c 'import sys; print(sys.prefix)')"
 SOURCE_BASE_PREFIX="$($SOURCE_PYTHON -c 'import sys; print(sys.base_prefix)')"
 if [ ! -d "$SOURCE_PREFIX" ]; then
@@ -62,23 +71,23 @@ if [ ! -d "$SOURCE_PREFIX" ]; then
     exit 1
 fi
 if [ "$SOURCE_PREFIX" != "$SOURCE_BASE_PREFIX" ]; then
-    echo "error: SOURCE_PYTHON is a virtual environment; use standalone CPython 3.12" >&2
+    echo "error: SOURCE_PYTHON is a virtual environment; use standalone CPython 3.12+" >&2
     exit 1
 fi
 
 echo "▸ copying standalone Python"
 ditto "$SOURCE_PREFIX" "$RUNTIME"
-RUNTIME_PYTHON="$RUNTIME/bin/python3.12"
-if [ ! -x "$RUNTIME_PYTHON" ] && [ -x "$RUNTIME/bin/python3" ]; then
-    ln -s python3 "$RUNTIME_PYTHON"
+RUNTIME_PYTHON="$RUNTIME/bin/python3"
+if [ ! -e "$RUNTIME_PYTHON" ] && [ -x "$RUNTIME/bin/python$PYTHON_VERSION" ]; then
+    ln -s "python$PYTHON_VERSION" "$RUNTIME_PYTHON"
 fi
 if [ ! -x "$RUNTIME_PYTHON" ]; then
-    echo "error: copied distribution has no bin/python3.12" >&2
+    echo "error: copied distribution has no bin/python3" >&2
     exit 1
 fi
 
 echo "▸ installing pinned ASR dependencies"
-SITE_PACKAGES="$RUNTIME/lib/python3.12/site-packages"
+SITE_PACKAGES="$RUNTIME/lib/python$PYTHON_VERSION/site-packages"
 case "$SITE_PACKAGES" in
     "$RUNTIME"/*) ;;
     *) echo "error: unsafe runtime site-packages path" >&2; exit 1 ;;
@@ -94,12 +103,12 @@ mkdir -p "$SITE_PACKAGES"
     --require-hashes \
     --platform "macosx_${RUNTIME_MINIMUM_MACOS/./_}_arm64" \
     --implementation cp \
-    --python-version 3.12 \
-    --abi cp312 \
+    --python-version "$PYTHON_VERSION" \
+    --abi "$ABI" \
     --only-binary=:all: \
     --upgrade \
     --target "$SITE_PACKAGES" \
-    -r "$PROJECT_ROOT/requirements-macos-arm64.lock"
+    -r "$LOCK"
 "$SOURCE_PYTHON" -m pip install \
     --disable-pip-version-check \
     --no-cache-dir \
@@ -107,25 +116,31 @@ mkdir -p "$SITE_PACKAGES"
     --require-hashes \
     --platform "macosx_${RUNTIME_MINIMUM_MACOS/./_}_arm64" \
     --implementation cp \
-    --python-version 3.12 \
-    --abi cp312 \
+    --python-version "$PYTHON_VERSION" \
+    --abi "$ABI" \
     --only-binary=:all: \
     --upgrade \
     --target "$SITE_PACKAGES" \
     -r "$PROJECT_ROOT/requirements-macos-arm64-nodeps.lock"
 
-MLX_VERSION="$(awk -F'[ =]' '$1 == "mlx" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
-NUMPY_VERSION="$(awk -F'[ =]' '$1 == "numpy" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
-HF_VERSION="$(awk -F'[ =]' '$1 == "huggingface-hub" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
-ASR_VERSION="$(awk -F'[ =]' '$1 == "mlx-qwen3-asr" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
+# pip --target also creates console scripts with absolute build-host shebangs.
+# The sidecar imports the modules directly and never uses these entry points.
+rm -rf "$SITE_PACKAGES/bin"
+python3 "$PROJECT_ROOT/WhisprStream/runtime-content-sha256.py" \
+    --remove-bytecode "$RUNTIME" >/dev/null
+
+MLX_VERSION="$(awk -F'[ =]' '$1 == "mlx" {print $3}' "$LOCK")"
+NUMPY_VERSION="$(awk -F'[ =]' '$1 == "numpy" {print $3}' "$LOCK")"
+HF_VERSION="$(awk -F'[ =]' '$1 == "huggingface-hub" {print $3}' "$LOCK")"
+ASR_VERSION="$(awk -F'[ =]' '$1 == "mlx-qwen3-asr" {print $3}' "$LOCK")"
 WHISPER_VERSION="$(awk -F'[ =]' '$1 == "mlx-whisper" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64-nodeps.lock")"
-COHERE_VERSION="$(awk -F'[ =]' '$1 == "mlx-audio" {print $3}' "$PROJECT_ROOT/requirements-macos-arm64.lock")"
+COHERE_VERSION="$(awk -F'[ =]' '$1 == "mlx-audio" {print $3}' "$LOCK")"
 INSTALLED_BYTES="$(du -sk "$RUNTIME" | awk '{print $1 * 1024}')"
 cat > "$RUNTIME/manifest.json" <<MANIFEST
 {
   "schemaVersion": 1,
   "runtimeVersion": "$RUNTIME_VERSION",
-  "pythonVersion": "$($RUNTIME_PYTHON -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')",
+  "pythonVersion": "$("$RUNTIME_PYTHON" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')",
   "architecture": "arm64",
   "minimumMacOS": "$RUNTIME_MINIMUM_MACOS",
   "dependencySet": "$DEPENDENCY_SET",
@@ -145,7 +160,7 @@ echo "▸ validating relocatability and imports"
 PYTHONNOUSERSITE=1 PYTHONPATH= PYTHONHOME= VIRTUAL_ENV= \
     "$RUNTIME_PYTHON" -s -u -c 'import mlx, numpy, huggingface_hub, mlx_qwen3_asr, mlx_whisper, mlx_audio; print("health check: ok")'
 for SOURCE_PATH in "$SOURCE_PREFIX" "$PROJECT_ROOT"; do
-    if rg -a -F -l --hidden --no-messages "$SOURCE_PATH" "$RUNTIME" >/dev/null; then
+    if rg -a -F -l --hidden --no-ignore "$SOURCE_PATH" "$RUNTIME" >&2; then
         echo "error: runtime contains build-machine path $SOURCE_PATH" >&2
         exit 1
     fi

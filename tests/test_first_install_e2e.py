@@ -138,7 +138,7 @@ def hostile(tmp_path) -> dict[str, str]:
 @functools.cache
 def helper_python() -> Path | None:
     if RUNTIME is not None:
-        return RUNTIME / "bin" / "python3.12"
+        return RUNTIME / "bin" / "python3"
     venv = ROOT / ".venv" / "bin" / "python"
     if not venv.exists():
         return None
@@ -410,7 +410,7 @@ class Sidecar:
 
     def __init__(self, env: dict[str, str]):
         self.process = subprocess.Popen(
-            app_command(RUNTIME / "bin" / "python3.12", RESOURCES / "asr_server.py"),
+            app_command(RUNTIME / "bin" / "python3", RESOURCES / "asr_server.py"),
             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.selector = selectors.DefaultSelector()
@@ -472,7 +472,7 @@ def sidecar_env(hostile: dict[str, str], endpoint: str) -> dict[str, str]:
 def test_hostile_environment_breaks_an_unsanitized_runtime(hostile):
     # Control for the next tests: without the app's sanitizer this Python fails.
     process = subprocess.run(
-        [str(RUNTIME / "bin" / "python3.12"), "-B", "-c", "import numpy"],
+        [str(RUNTIME / "bin" / "python3"), "-B", "-c", "import numpy"],
         env=hostile, capture_output=True, text=True, timeout=30,
     )
     assert process.returncode != 0

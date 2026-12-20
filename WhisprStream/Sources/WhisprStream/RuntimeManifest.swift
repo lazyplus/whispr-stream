@@ -64,8 +64,11 @@ struct RuntimeManifest: Codable, Equatable {
         guard architecture == currentArchitecture else {
             return "The installed speech engine is not built for this Mac."
         }
-        guard pythonVersion.hasPrefix("3.12") else {
-            return "The installed speech engine does not contain Python 3.12."
+        let parts = pythonVersion.split(separator: ".", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count), parts.allSatisfy({ (Int($0) ?? -1) >= 0 }),
+              let major = Int(parts[0]), let minor = Int(parts[1]),
+              (major, minor) >= (3, 12) else {
+            return "The installed speech engine does not contain Python 3.12 or later."
         }
         guard let minimum = Self.parseOSVersion(minimumMacOS),
               Self.isAtLeast(currentOS, minimum) else {

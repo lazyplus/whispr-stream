@@ -171,6 +171,17 @@ final class InstallationReleaseTests: XCTestCase {
         XCTAssertNil(manifest.compatibilityError(requiredRuntimeVersion: "1.0.0", currentOS: current))
         XCTAssertNotNil(manifest.compatibilityError(requiredRuntimeVersion: "1.1.0", currentOS: current))
 
+        for version in ["3.11.9", "3.12.0", "3.15.3", "3.12bad", "3..15"] {
+            let candidate = RuntimeManifest(
+                runtimeVersion: manifest.runtimeVersion, pythonVersion: version,
+                architecture: manifest.architecture, minimumMacOS: manifest.minimumMacOS,
+                dependencySet: manifest.dependencySet, payloadBytes: manifest.payloadBytes,
+                dependencyVersions: manifest.dependencyVersions
+            )
+            let error = candidate.compatibilityError(requiredRuntimeVersion: "1.0.0", currentOS: current)
+            XCTAssertEqual(error == nil, ["3.12.0", "3.15.3"].contains(version), version)
+        }
+
         let unsupported = RuntimeManifest(
             schemaVersion: 2,
             runtimeVersion: "1.0.0",

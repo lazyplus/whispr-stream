@@ -4,7 +4,7 @@ WhisprStream ships a small native app and a separately downloadable Apple-silico
 
 ## 1. Select and validate the runtime
 
-Use a relocatable standalone CPython 3.12 distribution. Do not use Homebrew Python or a venv.
+Use a relocatable standalone CPython distribution (3.12 or later). The 3.12 build uses requirements-macos-arm64.lock. For newer interpreters, use the matching ABI lock (for example requirements-macos-arm64-cp315.lock). To add a new version, run the target interpreter with WhisprStream/lock-runtime.py on Apple Silicon, review the resolved wheels and hashes, then build and test the archive. All dependencies must offer compatible wheels. Do not use Homebrew Python or a venv.
 
 Public app version `1.0.6` compiles optional models out and intentionally reuses the immutable `WhisprStream-runtime-1.0.0-arm64.zip` asset. Do not rebuild or replace that asset under its existing version or URL. The signed app also pins the complete extracted runtime tree, including the bytecode shipped in that immutable archive; installed runtime verification never deletes or rewrites files.
 

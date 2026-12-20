@@ -290,8 +290,8 @@ struct RuntimeHealthCheck {
         import importlib, importlib.metadata, json, sys
         required = \(requiredJSON)
         expected = \(expectedJSON)
-        if tuple(sys.version_info[:2]) != (3, 12):
-            raise RuntimeError("Python 3.12 is required")
+        if tuple(sys.version_info[:2]) < (3, 12):
+            raise RuntimeError("Python 3.12 or later is required")
         for module, distribution in required.items():
             importlib.import_module(module)
             if distribution in expected:
@@ -403,7 +403,7 @@ final class RuntimeManager: ObservableObject {
            isExecutable(override) {
             return URL(fileURLWithPath: override)
         }
-        let managed = runtimeDirectory.appendingPathComponent("bin/python3.12")
+        let managed = runtimeDirectory.appendingPathComponent("bin/python3")
         guard phase == .ready,
               isExecutable(managed.path),
               let expectedContentChecksum else {
@@ -430,7 +430,7 @@ final class RuntimeManager: ObservableObject {
         }
         if isDevelopmentBuild, developmentPythonURL != nil { return true }
         return phase == .ready
-            && isExecutable(runtimeDirectory.appendingPathComponent("bin/python3.12").path)
+            && isExecutable(runtimeDirectory.appendingPathComponent("bin/python3").path)
             && expectedContentChecksum != nil
     }
     var isDeveloperTestMode: Bool { developerTestMode }
@@ -489,7 +489,7 @@ final class RuntimeManager: ObservableObject {
         }
         if case .checking = phase { return }
 
-        guard FileManager.default.isExecutableFile(atPath: runtimeDirectory.appendingPathComponent("bin/python3.12").path) else {
+        guard FileManager.default.isExecutableFile(atPath: runtimeDirectory.appendingPathComponent("bin/python3").path) else {
             phase = FileManager.default.fileExists(atPath: runtimeDirectory.path) ? .incompatible("The installed speech engine is incomplete. Repair or reinstall it.") : .missing
             return
         }
@@ -499,7 +499,7 @@ final class RuntimeManager: ObservableObject {
         }
         phase = .checking
         healthTask?.cancel()
-        let python = runtimeDirectory.appendingPathComponent("bin/python3.12")
+        let python = runtimeDirectory.appendingPathComponent("bin/python3")
         healthTask = Task { [weak self] in
             guard let self else { return }
             let integrity = await RuntimeIntegrityCheck.run(
@@ -661,7 +661,7 @@ final class RuntimeManager: ObservableObject {
                     throw RuntimeError.invalidArchive
                 }
                 switch await RuntimeHealthCheck.run(
-                    python: self.runtimeDirectory.appendingPathComponent("bin/python3.12"),
+                    python: self.runtimeDirectory.appendingPathComponent("bin/python3"),
                     manifest: manifest
                 ) {
                 case .success:
@@ -869,7 +869,7 @@ final class RuntimeManager: ObservableObject {
             throw RuntimeError.invalidArchive
         }
         let extracted = staging.appendingPathComponent("runtime", isDirectory: true)
-        let python = extracted.appendingPathComponent("bin/python3.12")
+        let python = extracted.appendingPathComponent("bin/python3")
         guard manager.isExecutableFile(atPath: python.path) else {
             throw RuntimeError.invalidArchive
         }
