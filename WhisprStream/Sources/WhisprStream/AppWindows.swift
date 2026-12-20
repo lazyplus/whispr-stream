@@ -3,11 +3,9 @@ import SwiftUI
 
 /// Creates and reuses the app's auxiliary windows.
 ///
-/// The app runs as an `.accessory` (no Dock icon), so it must explicitly
-/// activate itself when showing a window or the window appears behind whatever
-/// the user was using and can't take keyboard input.
+/// Keep the app in the Dock and Command-Tab while Settings is open.
 @MainActor
-final class AppWindows {
+final class AppWindows: NSObject, NSWindowDelegate {
     private var onboarding: NSWindow?
     private var settings: NSWindow?
     private let settingsNavigation = SettingsNavigation()
@@ -89,6 +87,9 @@ final class AppWindows {
         section: SettingsSection? = nil
     ) {
         if let section { settingsNavigation.section = section }
+        if NSApp.activationPolicy() == .accessory {
+            NSApp.setActivationPolicy(.regular)
+        }
         if let settings {
             present(settings)
             return
@@ -116,8 +117,15 @@ final class AppWindows {
             }
         ))
         window.contentView = host
+        window.delegate = self
+        window.hidesOnDeactivate = false
         settings = window
         present(window)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === settings else { return }
+        NSApp.setActivationPolicy(.accessory)
     }
 
     // MARK: - About
