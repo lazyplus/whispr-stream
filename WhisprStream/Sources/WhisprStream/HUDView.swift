@@ -27,16 +27,19 @@ struct HUDView: View {
     static let shadowInset: CGFloat = 30
 
     @State private var history: [CGFloat] = []
-    @State private var transcriptOverflows = false
 
-    /// The leading slot is sized per phase. Giving the checkmark the waveform's
-    /// full width would strand ~29pt of dead space on either side of it.
-    private var leadingWidth: CGFloat {
-        switch state.phase {
-        case .inserted, .failed: return 24                              // glyph
-        case .thinking: return 3 * 7 + 2 * 7                            // dots + gaps
-        default: return waveformWidth
-        }
+    @State private var panelWidth: CGFloat = 240
+    private static let maximumWidth: CGFloat = 520
+
+    @State private var contentHeight: CGFloat = 26
+
+    // Propose the new width on the first layout pass. Otherwise the new
+    // preview briefly wraps at the previous width before onChange fires.
+    private var requiredWidth: CGFloat {
+        guard panelWidth < Self.maximumWidth else { return Self.maximumWidth }
+        let font = NSFont.systemFont(ofSize: 15.5, weight: .medium)
+        let width = (String(state.displayText.prefix(128)) as NSString).size(withAttributes: [.font: font]).width
+        return min(Self.maximumWidth, waveformWidth + 14 + 44 + ceil(width) + 16)
     }
 
     private let surfaceCornerRadius: CGFloat = 24
@@ -53,6 +56,17 @@ struct HUDView: View {
 
     var body: some View {
         hudContent
+        .frame(maxWidth: max(panelWidth, requiredWidth))
+        .animation(.easeOut(duration: 0.18), value: max(panelWidth, requiredWidth))
+        .onChange(of: state.displayText) { _, _ in
+            panelWidth = max(panelWidth, requiredWidth)
+        }
+        .onChange(of: state.phase) { _, phase in
+            if phase == .idle || phase == .listening {
+                panelWidth = 240
+                contentHeight = barMaxHeight
+            }
+        }
         .background {
             RoundedRectangle(cornerRadius: surfaceCornerRadius, style: .continuous)
                 .fill(.ultraThinMaterial)
@@ -68,7 +82,7 @@ struct HUDView: View {
         .compositingGroup()
         .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
         .shadow(color: .black.opacity(0.16), radius: 14, y: 7)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         // Gesture belongs to the visible capsule, before the outer shadow
         // padding and fixed canvas are applied. This avoids turning the large
         // transparent animation canvas into a drag handle.
@@ -79,18 +93,8 @@ struct HUDView: View {
                 .onEnded { _ in onDragEnded() }
         )
         .padding(Self.shadowInset)
-        // Centred in the fixed-size panel canvas, so growth animates from the
-        // middle outward instead of snapping the window.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // One driver for text growth (both halves change together) and one for
-        // phase. Separate modifiers per field fight each other mid-resize.
-        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: state.displayText)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.spring(response: 0.26, dampingFraction: 0.72), value: state.phase)
-        // "Listening…" becoming "Waking up the speech model…" changes the
-        // line and the capsule's width with no phase or text change to ride
-        // on; without its own driver the swap snapped.
-        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: state.isModelWaking)
-        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: state.isOpeningAudioInput)
         .animation(.easeInOut(duration: 0.2), value: state.isApproachingDictationLimit)
         .animation(.easeInOut(duration: 0.2), value: state.notice)
         .animation(.easeInOut(duration: 0.2), value: showsPerformanceNotice)
@@ -114,9 +118,20 @@ struct HUDView: View {
     private var hudContent: some View {
         HStack(spacing: 14) {
             leading
-                .frame(width: leadingWidth, height: barMaxHeight)
+                .frame(width: waveformWidth, height: barMaxHeight)
 
             label
+                // Measure the uncompressed label independently of the retained
+                // height. Revisions can remove a line without shrinking the HUD.
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    guard state.phase != .idle, height > contentHeight else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        contentHeight = min(164, ceil(height))
+                    }
+                }
+                .frame(height: contentHeight, alignment: .leading)
+                .clipped()
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 17)
@@ -157,6 +172,7 @@ struct HUDView: View {
     private var label: some View {
         HStack(spacing: 10) {
             labelText
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             if state.isApproachingDictationLimit {
                 Text(state.dictationCountdownLabel)
@@ -178,7 +194,7 @@ struct HUDView: View {
             Text(performanceNotice)
                 .font(.system(size: 15, weight: .medium, design: .rounded))
                 .foregroundStyle(.orange)
-                .lineLimit(1)
+                .lineLimit(6)
                 .transition(.opacity)
                 .accessibilityLabel(performanceNotice)
         } else if let notice = state.notice {
@@ -233,40 +249,15 @@ struct HUDView: View {
             if isRainbow { rainbowCommittedText }
         }
         .font(.system(size: 15.5, weight: .medium, design: .rounded))
-        .lineLimit(1)
-        // Lay the line out at full width and slide it inside a clipped
-        // window. Head truncation re-laid the whole line on every preview,
-        // jumping every glyph left; a pinned trailing edge lets the capsule
-        // spring glide the sentence instead.
-        .fixedSize()
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            transcriptOverflows = width > Self.transcriptMaxWidth
-        }
-        .frame(maxWidth: Self.transcriptMaxWidth, alignment: .trailing)
-        .mask {
-            LinearGradient(
-                stops: [
-                    .init(color: transcriptOverflows ? .clear : .black, location: 0),
-                    .init(color: .black, location: 0.06),
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            // The line crosses the window's edge once per utterance; fade the
-            // edge in rather than snapping the leftmost glyphs away.
-            .animation(.easeInOut(duration: 0.2), value: transcriptOverflows)
-        }
-        // The final transcript replaces the preview in one step, often with
-        // earlier words the 12 s preview window never showed. Springing that
-        // width change draws the longer line from the old leading edge, so
-        // the sentence rolled back toward its start just before the HUD
-        // closed. Swap it in place; the capsule still springs around it.
-        .transaction { transaction in
-            if state.phase == .inserted { transaction.animation = nil }
-        }
+        // Wrap at the available width before clipping vertically. Keep the
+        // newest line visible even when a preview is replaced wholesale.
+        .lineLimit(nil)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, maxHeight: 164, alignment: .bottomLeading)
+        .clipped()
+        .transaction { $0.animation = nil }
     }
-
-    private static let transcriptMaxWidth: CGFloat = 540
 
     /// The settled words carry the color; the changing tail stays
     /// `.secondary` so the sentence still visibly settles. Only the gradient

@@ -7,11 +7,11 @@ import SwiftUI
 /// land in the HUD instead of the app the user was typing into.
 ///
 /// The panel is deliberately a **fixed, oversized canvas** with the capsule
-/// centred inside it. Resizing an NSWindow is not animatable in step with
+/// anchored at its bottom. Resizing an NSWindow is not animatable in step with
 /// SwiftUI's layout spring, so growing the window per partial made the capsule
 /// visibly snap. With a fixed window, SwiftUI owns every transition.
 final class HUDPanel: NSPanel, NSWindowDelegate {
-    private static let canvasHeight: CGFloat = 190
+    private static let canvasHeight: CGFloat = 260
     private static let bottomMargin: CGFloat = 120
     private static let savedCenterXKey = "hudPosition.centerX"
     private static let savedCenterYKey = "hudPosition.centerY"
@@ -26,7 +26,7 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
 
     init(state: AppState) {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: Self.canvasHeight),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: Self.canvasHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -53,7 +53,8 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
             onDragChanged: { [weak self] in self?.updateDrag() },
             onDragEnded: { [weak self] in self?.endDrag() }
         ))
-        host.translatesAutoresizingMaskIntoConstraints = false
+        // The panel owns its canvas. Text updates must never resize the window.
+        host.sizingOptions = []
         // NSHostingView draws an opaque backing by default, which would show as
         // a square behind the rounded capsule.
         host.wantsLayer = true
@@ -100,7 +101,7 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         }
 
         let visible = screen.visibleFrame
-        let width = min(900, visible.width - 80)
+        let width = min(580, visible.width - 80)
         let restoredFrame = NSRect(
             x: center.x - width / 2,
             y: center.y - Self.canvasHeight / 2,
