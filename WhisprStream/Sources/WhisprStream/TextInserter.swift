@@ -169,6 +169,8 @@ enum TextInserter {
     struct RemoteSession {
         let active: () -> Bool
         let send: () -> Bool
+        /// Remote-specific paste keystroke; nil falls back to `Transport.pressPaste`.
+        var paste: (() -> Void)? = nil
     }
 
     private static func screenSharingSession(_ target: pid_t?) -> RemoteSession? {
@@ -184,7 +186,7 @@ enum TextInserter {
             else { return false }
             return CFEqual(window, current)
         }
-        return RemoteSession(active: active) {
+        let send: () -> Bool = {
             guard let bar = uiElementAttribute(of: root, named: kAXMenuBarAttribute) else { return false }
             // Screen Sharing's MainMenu strings also cover localized macOS installations.
             let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
@@ -202,6 +204,7 @@ enum TextInserter {
             }
             return false
         }
+        return RemoteSession(active: active, send: send, paste: { pressPacedCommandV() })
     }
 
     /// Performs the requested output actions. `insertionText` is what gets
@@ -279,7 +282,11 @@ enum TextInserter {
         }
         func paste() {
             guard ready() else { return }
-            transport.pressPaste(targetProcessID)
+            if let remotePaste = session?.paste {
+                remotePaste()
+            } else {
+                transport.pressPaste(targetProcessID)
+            }
             let delay = session == nil ? pasteSettleDelay : 1.5
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 restore()
@@ -931,6 +938,51 @@ enum TextInserter {
             targetProcessID.map { "  posted Cmd-V to pid=\($0)" }
                 ?? "  posted Cmd-V to cghidEventTap"
         )
+    }
+
+    /// Screen Sharing forwards keys to the remote Mac by tracking modifier
+    /// state changes, and drops a zero-gap burst where Command arrives as a
+    /// plain key-down without its flag. Send Command as a real flags-changed
+    /// event and pace the sequence like a human keystroke.
+    static let pacedKeyInterval: TimeInterval = 0.03
+
+    private static func pressPacedCommandV() {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let vKey: CGKeyCode = 9        // kVK_ANSI_V
+        let cmdKey: CGKeyCode = 55     // kVK_Command
+        guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: cmdKey, keyDown: true),
+              let vDown = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: true),
+              let vUp = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: false),
+              let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: cmdKey, keyDown: false)
+        else {
+            Log.write("  CGEvent creation FAILED (no event source)")
+            return
+        }
+        // Match what a physical left Command key reports: the generic
+        // Command mask plus the device-dependent left-Command bit and the
+        // non-coalesced bit. Screen Sharing maps the device bits to the
+        // remote keysym; with only .maskCommand the remote receives bare V.
+        let nonCoalesced: UInt64 = 0x100         // NX_NONCOALSESCEDMASK
+        let leftCommand: UInt64 = 0x08           // NX_DEVICELCMDKEYMASK
+        let held = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | leftCommand | nonCoalesced)
+        let released = CGEventFlags(rawValue: nonCoalesced)
+        cmdDown.type = .flagsChanged
+        cmdDown.flags = held
+        vDown.flags = held
+        vUp.flags = held
+        cmdUp.type = .flagsChanged
+        cmdUp.flags = released
+
+        let steps: [(CGEvent, String)] = [(cmdDown, "cmd-down"), (vDown, "v-down"), (vUp, "v-up"), (cmdUp, "cmd-up")]
+        func postStep(_ index: Int) {
+            guard index < steps.count else {
+                Log.write("  posted paced Cmd-V to cghidEventTap (Screen Sharing)")
+                return
+            }
+            post(steps[index].0, targetProcessID: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + pacedKeyInterval) { postStep(index + 1) }
+        }
+        postStep(0)
     }
 
     private static func pressCommandKey(

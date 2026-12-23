@@ -33,6 +33,27 @@ final class TextInserterTests: XCTestCase {
         }
     }
 
+    func testScreenSharingUsesRemotePasteKeystroke() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("old", forType: .string)
+        var events = [String]()
+        let done = expectation(description: "remote paste")
+        let transport = TextInserter.Transport(pasteboard: board, pressPaste: { _ in
+            events.append("local")
+        }, remoteSession: { _ in
+            .init(active: { true }, send: { events.append("send"); return true }, paste: {
+                XCTAssertEqual(board.string(forType: .string), "hello")
+                events.append("remote")
+            })
+        })
+        TextInserter.deliver("hello", insertAtCursor: true, copyToClipboard: false,
+                             transport: transport) { done.fulfill() }
+        wait(for: [done], timeout: 4)
+        XCTAssertEqual(events, ["send", "remote"])
+        XCTAssertEqual(board.string(forType: .string), "old")
+    }
+
     func testEmptyTranscriptReleasesDeliveryActivity() {
         var completions = 0
         TextInserter.deliver("", insertAtCursor: true, copyToClipboard: true) {
