@@ -162,7 +162,46 @@ enum TextInserter {
     struct Transport {
         var pasteboard: NSPasteboard = .general
         var pressPaste: (pid_t?) -> Void = { pressCommandV(targetProcessID: $0) }
-        static let live = Transport()
+        var remoteSession: (pid_t?) -> RemoteSession? = { _ in nil }
+        static let live = Transport(remoteSession: screenSharingSession)
+    }
+
+    struct RemoteSession {
+        let active: () -> Bool
+        let send: () -> Bool
+    }
+
+    private static func screenSharingSession(_ target: pid_t?) -> RemoteSession? {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier == "com.apple.ScreenSharing",
+              target == nil || target == app.processIdentifier else { return nil }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        let window = uiElementAttribute(of: root, named: kAXFocusedWindowAttribute)
+        let active = {
+            guard app.isActive, let window,
+                  let current = uiElementAttribute(of: root, named: kAXFocusedWindowAttribute)
+            else { return false }
+            return CFEqual(window, current)
+        }
+        return RemoteSession(active: active) {
+            guard let bar = uiElementAttribute(of: root, named: kAXMenuBarAttribute) else { return false }
+            // Screen Sharing's MainMenu strings also cover localized macOS installations.
+            let bundle = app.bundleURL.flatMap { Bundle(url: $0) }
+            let title = bundle?.localizedString(forKey: "281.title", value: "Send Clipboard", table: "MainMenu")
+            let titles = [title ?? "Send Clipboard", "Send Clipboard", "发送剪贴板", "傳送剪貼板"]
+            for heading in childElements(of: bar) {
+                guard let menu = childElements(of: heading).first else { continue }
+                for item in childElements(of: menu) {
+                    guard let name = attributeValue(of: item, named: kAXTitleAttribute) as? String,
+                          titles.contains(name) else { continue }
+                    guard attributeValue(of: item, named: kAXEnabledAttribute) as? Bool == true,
+                          active() else { return false }
+                    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                }
+            }
+            return false
+        }
     }
 
     /// Performs the requested output actions. `insertionText` is what gets
@@ -223,26 +262,38 @@ enum TextInserter {
         Log.write("  pasteboard write=\(ok) chars=\(text.count) retained=\(retainOnClipboard)")
         let insertedChangeCount = pb.changeCount
 
-        // The pasteboard write is asynchronous from the front app's point of
-        // view; posting Cmd-V in the same runloop tick often pastes stale
-        // contents or nothing at all.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        let session = transport.remoteSession(targetProcessID)
+        func restore() {
+            guard let saved, pb.changeCount == insertedChangeCount else { return }
+            saved.restore(to: pb)
+        }
+        func ready() -> Bool {
+            guard session != nil else { return true }
+            guard ok, pb.changeCount == insertedChangeCount, session?.active() == true else {
+                Log.write("Screen Sharing: skipped delivery after write failure or target/clipboard change")
+                restore()
+                completion?()
+                return false
+            }
+            return true
+        }
+        func paste() {
+            guard ready() else { return }
             transport.pressPaste(targetProcessID)
-            // Completion lets the next dictation read the cursor, and that
-            // read can fall back to a Cmd-C probe that clears the pasteboard.
-            // Hold it until the destination has consumed the paste, whether
-            // or not the clipboard is restored afterwards.
-            DispatchQueue.main.asyncAfter(deadline: .now() + pasteSettleDelay) {
-                defer { completion?() }
-                guard let saved else { return }
-                // Do not overwrite a clipboard update made by the user or
-                // the destination app while the paste was in flight.
-                guard pb.changeCount == insertedChangeCount else {
-                    Log.write("  skipped clipboard restore: clipboard changed")
-                    return
-                }
-                saved.restore(to: pb)
-                Log.write("  restored previous clipboard contents")
+            let delay = session == nil ? pasteSettleDelay : 1.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                restore()
+                completion?()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard let session else { paste(); return }
+            guard ready() else { return }
+            // AXPress confirms dispatch only. Give the client time to transfer the text.
+            let sent = session.send()
+            Log.write(sent ? "Screen Sharing: Send Clipboard pressed" : "Screen Sharing: Send Clipboard unavailable, waiting for automatic sync")
+            DispatchQueue.main.asyncAfter(deadline: .now() + (sent ? 0.15 : 1.0)) {
+                paste()
             }
         }
     }

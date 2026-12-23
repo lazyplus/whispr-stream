@@ -2,6 +2,37 @@ import XCTest
 @testable import WhisprStream
 
 final class TextInserterTests: XCTestCase {
+    func testScreenSharingDelivery() {
+        for mode in ["send", "fallback", "clipboardChanged", "focusLost"] {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            board.setString("old", forType: .string)
+            var events = [String]()
+            var active = true
+            let done = expectation(description: mode)
+            let transport = TextInserter.Transport(pasteboard: board, pressPaste: { _ in
+                XCTAssertEqual(board.string(forType: .string), "你好 Mac")
+                events.append("paste")
+            }, remoteSession: { _ in
+                .init(active: { active }, send: {
+                    events.append("send")
+                    XCTAssertEqual(board.string(forType: .string), "你好 Mac")
+                    if mode == "clipboardChanged" {
+                        board.clearContents()
+                        board.setString("new", forType: .string)
+                    }
+                    if mode == "focusLost" { active = false }
+                    return mode != "fallback"
+                })
+            })
+            TextInserter.deliver("你好 Mac", insertAtCursor: true, copyToClipboard: false,
+                                 transport: transport) { done.fulfill() }
+            wait(for: [done], timeout: 4)
+            XCTAssertEqual(events, ["send", "fallback"].contains(mode) ? ["send", "paste"] : ["send"])
+            XCTAssertEqual(board.string(forType: .string), mode == "clipboardChanged" ? "new" : "old")
+        }
+    }
+
     func testEmptyTranscriptReleasesDeliveryActivity() {
         var completions = 0
         TextInserter.deliver("", insertAtCursor: true, copyToClipboard: true) {
