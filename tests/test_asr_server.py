@@ -581,14 +581,14 @@ class PreviewSchedulingTests(unittest.TestCase):
 
     def test_medium_utterances_ramp_toward_idle_decoder(self):
         self.assertAlmostEqual(
-            asr_server.preview_cooldown(6.0, 0.45),
-            0.45,
+            asr_server.preview_cooldown(6.0, 0.08),
+            0.03,
         )
 
-    def test_eight_second_utterances_target_one_third_decoder_duty(self):
+    def test_eight_second_utterances_keep_preview_responsive(self):
         self.assertAlmostEqual(
             asr_server.preview_cooldown(8.0, 0.45),
-            0.9,
+            0.05,
         )
 
     def test_cooldown_is_capped(self):
@@ -596,30 +596,6 @@ class PreviewSchedulingTests(unittest.TestCase):
             asr_server.preview_cooldown(45.0, 4.0),
             asr_server.PREVIEW_MAX_COOLDOWN_SEC,
         )
-
-    def test_windowed_preview_uses_faster_hud_cadence(self):
-        cooldown = asr_server.preview_cooldown(45.0, 0.5, windowed=True)
-        self.assertAlmostEqual(cooldown, 0.375)
-
-    def test_windowed_preview_cooldown_is_capped(self):
-        self.assertEqual(
-            asr_server.preview_cooldown(45.0, 2.0, windowed=True),
-            asr_server.WINDOWED_PREVIEW_MAX_COOLDOWN_SEC,
-        )
-
-    def test_short_preview_keeps_complete_audio(self):
-        audio = np.arange(8 * asr_server.SAMPLE_RATE, dtype=np.float32)
-        preview, start = asr_server.preview_audio(audio)
-        self.assertEqual(start, 0)
-        np.testing.assert_array_equal(preview, audio)
-
-    def test_long_preview_keeps_only_recent_window(self):
-        audio = np.arange(45 * asr_server.SAMPLE_RATE, dtype=np.float32)
-        preview, start = asr_server.preview_audio(audio)
-        expected_len = int(asr_server.PREVIEW_MAX_AUDIO_SEC * asr_server.SAMPLE_RATE)
-        self.assertEqual(len(preview), expected_len)
-        self.assertEqual(start, len(audio) - expected_len)
-        np.testing.assert_array_equal(preview, audio[-expected_len:])
 
 
 class ShortUtteranceLanguageTests(unittest.TestCase):
@@ -727,6 +703,21 @@ class PreviewReuseTests(unittest.TestCase):
         server._utterance_short_language = None
         return server
 
+    def test_stop_reuse_threshold_floor_scaling_and_cap(self):
+        for room, expected in [(0.00384, 0.010), (0.006, 0.012), (0.020, 0.015)]:
+            audio = np.full(16000, room, dtype=np.float32)
+            self.assertAlmostEqual(asr_server.speech_threshold(audio, for_stop_reuse=True), expected)
+
+    def test_quiet_tail_reuses_only_at_stop(self):
+        server = self.make_server(decoded_len=16000)
+        audio = np.full(17600, 0.00384, dtype=np.float32)
+        audio[-1600:] = 0.00585
+        self.assertIsNone(server._reusable_preview(audio, 2))
+        self.assertEqual(server._reusable_preview(audio, 2, at_stop=True).mode,
+                         "reuse-silent-tail")
+        audio[-1600:] = 0.011
+        self.assertIsNone(server._reusable_preview(audio, 2, at_stop=True))
+
     def test_soft_word_after_quiet_preview_is_not_reused(self):
         server = self.make_server()
         audio = np.zeros(4000, dtype=np.float32)
@@ -760,11 +751,11 @@ class PreviewReuseTests(unittest.TestCase):
 
     def test_silent_tail_beyond_adaptive_headroom_falls_back(self):
         server = self.make_server(decoded_len=3200)
-        tail = int(2.1 * asr_server.SAMPLE_RATE)
+        tail = int((asr_server.MAX_SILENT_REUSE_TAIL + 0.1) * asr_server.SAMPLE_RATE)
         audio = np.zeros(3200 + tail, dtype=np.float32)
         self.assertIsNone(server._reusable_preview(audio, 2))
 
-    def test_unstable_preview_with_silent_tail_falls_back(self):
+    def test_unverified_single_preview_with_silent_tail_falls_back(self):
         server = self.make_server(stable=False)
         audio = np.zeros(4000, dtype=np.float32)
         self.assertIsNone(server._reusable_preview(audio, 2))

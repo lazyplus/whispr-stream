@@ -9,7 +9,7 @@ import Foundation
 final class ASRService {
     enum Event {
         case ready(ms: Int)
-        case partial(committed: String, tail: String)
+        case partial(committed: String, tail: String, coversStart: Bool)
         /// The model has been busy past a second before the first preview,
         /// typically paged out after idle (true), and is now done (false).
         case warming(Bool)
@@ -165,7 +165,8 @@ final class ASRService {
             case "partial":
                 event = .partial(
                     committed: obj["committed"] as? String ?? "",
-                    tail: obj["tail"] as? String ?? ""
+                    tail: obj["tail"] as? String ?? "",
+                    coversStart: obj["covers_start"] as? Bool ?? false
                 )
             case "final":
                 let seconds = obj["secs"] as? Double ?? 0
@@ -173,12 +174,13 @@ final class ASRService {
                 let totalMS = obj["total_ms"] as? Int ?? inferenceMS
                 let waitMS = obj["wait_ms"] as? Int ?? 0
                 let mode = obj["mode"] as? String ?? "legacy"
-                let unseenMS = obj["unseen_ms"] as? Int ?? 0
+                let unseenMS = obj["unseen_ms"] as? Int ?? -1
+                let unseen = unseenMS < 0 ? "unknown" : String(unseenMS) + "ms"
                 let language = obj["language"] as? String ?? "unknown"
                 Log.write(
                     "asr final: audio=\(String(format: "%.2f", seconds))s "
                     + "visible=\(totalMS)ms wait=\(waitMS)ms inference=\(inferenceMS)ms "
-                    + "mode=\(mode) unseen=\(unseenMS)ms language=\(language)"
+                    + "mode=\(mode) unseen=\(unseen) language=\(language)"
                 )
                 event = .final(
                     text: obj["text"] as? String ?? "",
@@ -261,6 +263,7 @@ final class ASRService {
     }
 
     func setLearnedContext(_ text: String) { send(["cmd": "learned_context", "text": text]) }
+    func acceptPreview(_ text: String) { send(["cmd": "accept_preview", "text": text]) }
     func stopUtterance() { send(["cmd": "stop"]) }
 
     /// Push edited vocabulary to the resident sidecar. The model is not reloaded,

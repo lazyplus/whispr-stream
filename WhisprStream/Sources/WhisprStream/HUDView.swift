@@ -39,7 +39,7 @@ struct HUDView: View {
         guard panelWidth < Self.maximumWidth else { return Self.maximumWidth }
         let font = NSFont.systemFont(ofSize: 15.5, weight: .medium)
         let width = (String(state.displayText.prefix(128)) as NSString).size(withAttributes: [.font: font]).width
-        return min(Self.maximumWidth, waveformWidth + 14 + 44 + ceil(width) + 16)
+        return min(Self.maximumWidth, waveformWidth + 14 + 44 + ceil(width) + 56)
     }
 
     private let surfaceCornerRadius: CGFloat = 24
@@ -132,6 +132,20 @@ struct HUDView: View {
                 }
                 .frame(height: contentHeight, alignment: .leading)
                 .clipped()
+            if state.phase == .listening, state.previewCoversStart,
+               state.notice == nil, !state.displayText.isEmpty {
+                Button { [snapshot = state.displayText] in
+                    state.onAcceptPreview?(snapshot)
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 23))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Use current preview")
+                .help("Stop and use only the current preview without re-transcribing")
+            }
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 17)
@@ -239,6 +253,19 @@ struct HUDView: View {
     }
 
     private var transcript: some View {
+        ViewThatFits(in: .vertical) {
+            transcriptBody
+            ScrollView(.vertical) {
+                transcriptBody
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(height: 164)
+        }
+        .frame(maxHeight: 164)
+        .transaction { $0.animation = nil }
+    }
+
+    private var transcriptBody: some View {
         HUDLiveText(
             committed: state.committed,
             tail: state.tail,
@@ -249,14 +276,10 @@ struct HUDView: View {
             if isRainbow { rainbowCommittedText }
         }
         .font(.system(size: 15.5, weight: .medium, design: .rounded))
-        // Wrap at the available width before clipping vertically. Keep the
-        // newest line visible even when a preview is replaced wholesale.
         .lineLimit(nil)
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, maxHeight: 164, alignment: .bottomLeading)
-        .clipped()
-        .transaction { $0.animation = nil }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The settled words carry the color; the changing tail stays

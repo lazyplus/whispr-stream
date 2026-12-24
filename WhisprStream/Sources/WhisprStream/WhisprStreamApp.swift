@@ -128,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var correctionCapture: CorrectionCaptureSession?
     /// Start-of-utterance timing for the first captured buffer and preview.
     private var dictationStartedAt: Date?
+    private var lastPreviewTime: ContinuousClock.Instant?
     private var loggedFirstPreview = false
     private var consecutiveMicrophoneSignalBuffers = 0
 
@@ -144,6 +145,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UpdateRelaunch.performIfNeeded(launchedByUpdater: launchedByUpdater, parentProcess: parentProcess)
         mergeCrossBuildContentIfNeeded()
         panel = HUDPanel(state: state)
+        state.onAcceptPreview = { [weak self] snapshot in
+            guard let self, self.state.phase == .listening,
+                  self.state.previewCoversStart, !snapshot.isEmpty else { return }
+            self.hotkey.cancelActiveDictation()
+            self.endDictation(acceptedPreview: snapshot)
+        }
         performanceMonitor.onChange = { [weak self] condition in
             guard let self else { return }
             self.state.updatePerformanceCondition(condition)
@@ -908,6 +915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         utteranceAudio.begin(retaining: settings.captureCorrections)
         dictationStartedAt = Date()
         consecutiveMicrophoneSignalBuffers = 0
+        lastPreviewTime = nil
         loggedFirstPreview = false
         cursorContextGeneration &+= 1
         resolvedPrecedingText = nil
@@ -1010,27 +1018,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private func endDictation() {
+    private func endDictation(acceptedPreview: String? = nil) {
         guard state.phase == .listening else { return }
         dictationKeyTap.setSourceToggleEnabled(false)
         let engineGeneration = speechEngineGeneration
-        // Keep a short microphone tail when the key is released on the last
-        // syllable. System audio stops accepting new samples immediately.
-        let releaseGrace: DispatchTimeInterval = settings.audioSource == .microphone
-            ? .milliseconds(160) : .milliseconds(0)
-        DispatchQueue.main.asyncAfter(deadline: .now() + releaseGrace) { [weak self] in
+        // Stop capture on release. Drain only callbacks already in flight
+        // before telling the recognizer to finalize.
+        let releasedAt = ContinuousClock.now
+        let drain = DispatchGroup()
+        drain.enter()
+        capture.stop { drain.leave() }
+        drain.enter()
+        systemCapture.stop { drain.leave() }
+        let age = lastPreviewTime.map { instant in
+            let elapsed = instant.duration(to: releasedAt).components
+            return String(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000) + "ms"
+        } ?? "none"
+        Log.write("asr release: last_preview_age=\(age) manual=\(acceptedPreview != nil)")
+        drain.notify(queue: .main) { [weak self] in
             guard let self, self.speechEngineGeneration == engineGeneration,
                   self.state.phase == .thinking else { return }
-            let drain = DispatchGroup()
-            drain.enter()
-            self.capture.stop { drain.leave() }
-            drain.enter()
-            self.systemCapture.stop { drain.leave() }
-            drain.notify(queue: .main) { [weak self] in
-                guard let self, self.speechEngineGeneration == engineGeneration,
-                      self.state.phase == .thinking else { return }
-                // Audio callbacks have submitted their PCM to the serial ASR
-                // writer. Queue the stop command after those writes.
+            // Audio callbacks have submitted their PCM to the serial ASR
+            // writer. Queue the stop command after those writes.
+            if let acceptedPreview {
+                self.asr.acceptPreview(acceptedPreview)
+            } else {
                 self.asr.stopUtterance()
             }
         }
@@ -1054,8 +1066,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard state.phase == .listening else { return }
             state.isModelWaking = waking
 
-        case let .partial(committed, tail):
+        case let .partial(committed, tail, coversStart):
             guard state.phase == .listening else { return }
+            state.previewCoversStart = coversStart && !(committed.isEmpty && tail.isEmpty)
             // An empty preview mid-utterance (a breath the model heard as
             // nothing) would swap the line back to "Listening…" for a moment.
             // Keep the last words; the next preview or the final replaces them.
@@ -1064,6 +1077,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 loggedFirstPreview = true
                 Log.write("first preview \(Int(Date().timeIntervalSince(started) * 1000))ms after dictation start (\(committed.count + tail.count) chars)")
             }
+            lastPreviewTime = .now
             state.committed = committed
             state.tail = tail
 

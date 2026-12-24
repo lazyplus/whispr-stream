@@ -55,10 +55,12 @@ MAX_BUFFER_SEC = 50.0
 # conservative: ordinary room noise passes, while even quiet speech or a sharp
 # transient falls back to the authoritative final decode.
 # Adaptive preview pacing deliberately creates idle decoder windows once an
-# utterance grows beyond five seconds. A stable preview may remain reusable
+# utterance grows beyond five seconds. A verified preview may remain reusable
 # across that idle time, but only when every unseen frame is confidently
 # silent. Speech-like audio always takes the authoritative final-decode path.
-MAX_SILENT_REUSE_TAIL = 2.0
+MAX_SILENT_REUSE_TAIL = 5.0
+RELEASE_NOISE_SAMPLES = int(0.030 * SAMPLE_RATE)
+RELEASE_QUIET_SAMPLES = int(0.200 * SAMPLE_RATE)
 SILENCE_WINDOW_SEC = 0.02
 SILENCE_MAX_PEAK = 0.06
 
@@ -134,7 +136,7 @@ WARMING_NOTICE_SEC = 1.0
 PAUSE_COMPRESS_MIN_GAP_SEC = 1.5
 PAUSE_COMPRESS_KEEP_SEC = 0.5
 
-# Previews skip audio that adds no speech. Past the 2 s silent-tail reuse,
+# Previews skip audio that adds no speech. Past the silent-tail reuse limit,
 # every thinking pause used to be re-decoded in full every 150 ms: the decoder
 # was usually mid-way through room tone when speech resumed, and that wasted
 # decode time also lengthened the long-utterance cooldown. Once the audio
@@ -144,17 +146,9 @@ PREVIEW_PAUSE_SEC = 0.5
 
 PREVIEW_FULL_SPEED_SEC = 4.0
 PREVIEW_ADAPTIVE_RAMP_SEC = 4.0
-PREVIEW_COOLDOWN_DECODE_RATIO = 2.0
-PREVIEW_MAX_COOLDOWN_SEC = 1.5
+PREVIEW_COOLDOWN_DECODE_RATIO = 0.75
+PREVIEW_MAX_COOLDOWN_SEC = 0.05
 
-# Re-decoding a full 45-second buffer for every HUD update makes both the live
-# text and the later final pass compete with multi-second preview work. Once an
-# utterance exceeds this size, previews use only the recent window. The final
-# decode still receives the complete buffer, so inserted text and code-switching
-# accuracy are unchanged.
-PREVIEW_MAX_AUDIO_SEC = 12.0
-WINDOWED_PREVIEW_COOLDOWN_RATIO = 0.75
-WINDOWED_PREVIEW_MAX_COOLDOWN_SEC = 0.4
 
 LATIN_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*")
@@ -973,7 +967,7 @@ def canonicalize_from_preview_context(
     return canonical
 
 
-def speech_threshold(audio: np.ndarray) -> float:
+def speech_threshold(audio: np.ndarray, *, for_stop_reuse: bool = False) -> float:
     """Estimate room level from the quietest fifth of the original buffer.
 
     Share this value with slices of the buffer. A speech-only suffix or an
@@ -985,7 +979,12 @@ def speech_threshold(audio: np.ndarray) -> float:
         return SPEECH_MIN_WINDOW_RMS
     frames = audio[:count * window].reshape(count, window)
     rms = np.sqrt(np.mean(frames * frames, axis=1))
-    return float(np.clip(1.4 * np.percentile(rms, 20), 0.002, 0.030))
+    room = np.percentile(rms, 20)
+    # Only deciding whether to reuse a finished preview gets the higher
+    # floor. Keep live speech detection and final trimming sensitive.
+    if for_stop_reuse:
+        return float(np.clip(2.0 * room, 0.010, 0.015))
+    return float(np.clip(1.4 * room, 0.002, 0.030))
 
 
 def is_confident_silence(
@@ -1125,26 +1124,16 @@ def has_speech(
 def preview_cooldown(
     audio_seconds: float,
     decode_seconds: float,
-    *,
-    windowed: bool = False,
 ) -> float:
     """Return an idle interval that keeps medium/long final decoding responsive.
 
     Short utterances retain the original live-preview cadence. From four
-    seconds onward the idle interval ramps toward twice the duration of the
-    previous preview pass, targeting roughly a 33% decoder duty cycle by eight
-    seconds. This gives a stop command a useful chance to arrive while the
+    seconds onward the idle interval ramps toward 75% of the previous decode
+    duration, capped to avoid multi-second gaps near the end of a phrase. This gives a stop command a useful chance to arrive while the
     model is idle, without changing the audio or authoritative final transcript.
     """
     if audio_seconds <= PREVIEW_FULL_SPEED_SEC or decode_seconds <= 0:
         return POLL_INTERVAL
-
-    if windowed:
-        adaptive = decode_seconds * WINDOWED_PREVIEW_COOLDOWN_RATIO
-        return max(
-            POLL_INTERVAL,
-            min(WINDOWED_PREVIEW_MAX_COOLDOWN_SEC, adaptive),
-        )
 
     progress = min(
         1.0,
@@ -1152,13 +1141,6 @@ def preview_cooldown(
     )
     adaptive = decode_seconds * PREVIEW_COOLDOWN_DECODE_RATIO * progress
     return max(POLL_INTERVAL, min(PREVIEW_MAX_COOLDOWN_SEC, adaptive))
-
-
-def preview_audio(full_audio: np.ndarray) -> tuple[np.ndarray, int]:
-    """Return the bounded HUD preview audio and its full-buffer start index."""
-    preview_cap = int(PREVIEW_MAX_AUDIO_SEC * SAMPLE_RATE)
-    preview_start = max(0, len(full_audio) - preview_cap)
-    return full_audio[preview_start:], preview_start
 
 
 SUPPORTED_SHORT_UTTERANCE_LANGUAGES = (
@@ -1478,6 +1460,7 @@ class Server:
         self,
         audio: np.ndarray,
         context_revision: int,
+        *, at_stop: bool = False, log_rejection: bool = False,
     ) -> ReusablePreview | None:
         """Snapshot a full preview only when its audio and context still apply."""
         with self.lock:
@@ -1495,19 +1478,26 @@ class Server:
             context_verified = getattr(self, "_last_preview_context_verified", False)
             review = getattr(self, "_last_preview_review", None)
 
-        if text is None or decoded_revision != context_revision:
+        def reject(reason: str) -> None:
+            if log_rejection:
+                self._log_reuse_rejection(audio, reason)
             return None
+
+        if text is None:
+            return reject("no-preview")
+        if decoded_revision != context_revision:
+            return reject("context-changed")
         # A preview decoded while the short-clip preference applied must not be
         # reused if the final buffer has since crossed into automatic language
         # detection (or vice versa).
         if decoded_language != self._language_for_audio(audio):
-            return None
+            return reject("language-changed")
         # A rolling-window preview intentionally contains only the recent HUD
         # text. It can never stand in for the full authoritative transcript.
         if decoded_start != 0:
-            return None
+            return reject("partial-window")
         if decoded_len > len(audio):
-            return None
+            return reject("invalid-length")
 
         unseen = len(audio) - decoded_len
         result = DecodeResult(text, detected_language, context_verified)
@@ -1518,11 +1508,50 @@ class Server:
 
         max_tail = int(MAX_SILENT_REUSE_TAIL * SAMPLE_RATE)
         tail = audio[decoded_len:]
-        if unseen <= max_tail and stable and is_confident_silence(
-            tail, threshold=min(SPEECH_MIN_WINDOW_RMS, speech_threshold(audio))
-        ):
+        # The live loop deliberately stops decoding on silence. A final word
+        # may therefore appear only once before release. Keep the old path
+        # for repeated unverified results, which stop() checks again.
+        eligible = bool(text.strip()) and (context_verified or stable)
+        if not eligible:
+            return reject("empty-preview" if not text.strip() else "unverified-preview")
+        if unseen > max_tail:
+            return reject("tail-too-long")
+        limit = (speech_threshold(audio, for_stop_reuse=True) if at_stop
+                 else min(SPEECH_MIN_WINDOW_RMS, speech_threshold(audio)))
+        if is_confident_silence(tail, threshold=limit):
             return ReusablePreview(result, "reuse-silent-tail", unseen, review)
-        return None
+        # Only at stop: during live decoding a short transient could still
+        # be the onset of the next word. Never cut the actual final audio.
+        if (at_stop and context_verified
+                and unseen >= RELEASE_QUIET_SAMPLES + RELEASE_NOISE_SAMPLES
+                and is_confident_silence(tail[:-RELEASE_NOISE_SAMPLES], threshold=limit)):
+            return ReusablePreview(result, "reuse-release-noise", unseen, review)
+        return reject("tail-peak" if float(np.max(np.abs(tail))) > SILENCE_MAX_PEAK else "tail-rms")
+
+    def _log_reuse_rejection(self, audio: np.ndarray, reason: str) -> None:
+        # Only called after the preview worker has stopped. No text or PCM
+        # goes to the log. Measure the same frames as is_confident_silence.
+        n = self._last_preview_len
+        details = "unseen=unknown"
+        if 0 < n <= len(audio):
+            tail = audio[n:]
+            details = f"unseen={len(tail) * 1000 // SAMPLE_RATE}ms"
+            if len(tail):
+                width = int(SILENCE_WINDOW_SEC * SAMPLE_RATE)
+                end = len(tail) // width * width
+                frames = tail[:end].reshape(-1, width)
+                rms = np.sqrt(np.mean(frames * frames, axis=1))
+                if end < len(tail):
+                    rms = np.append(rms, np.sqrt(np.mean(tail[end:] ** 2)))
+                limit = speech_threshold(audio, for_stop_reuse=True)
+                active = np.flatnonzero(rms >= limit)
+                first = int(active[0]) * width * 1000 // SAMPLE_RATE if active.size else -1
+                details += (
+                    f" peak={np.max(np.abs(tail)):.5f} peak_limit={SILENCE_MAX_PEAK:.5f}"
+                    f" max_rms={rms.max():.5f} rms_limit={limit:.5f}"
+                    f" above_limit={active.size}/{len(rms)} first_above_ms={first}"
+                )
+        print(f"[asr] reuse rejected: reason={reason} {details}", file=sys.stderr, flush=True)
 
     @staticmethod
     def _emit_final(
@@ -1532,7 +1561,7 @@ class Server:
         stop_started: float,
         mode: str,
         wait_ms: int,
-        unseen_samples: int = 0,
+        unseen_samples: int | None = 0,
         language: str | None = None,
         review: ReviewSet | None = None,
     ) -> None:
@@ -1544,7 +1573,7 @@ class Server:
             "total_ms": int((time.perf_counter() - stop_started) * 1000),
             "wait_ms": wait_ms,
             "mode": mode,
-            "unseen_ms": int(unseen_samples / SAMPLE_RATE * 1000),
+            "unseen_ms": None if unseen_samples is None else unseen_samples * 1000 // SAMPLE_RATE,
             "language": language or "unknown",
         }
         if review is not None and review.text == text:
@@ -1744,6 +1773,10 @@ class Server:
                 )
                 # Once speech starts, a loud prefix must not hide a soft ending.
                 tail_threshold = min(SPEECH_MIN_WINDOW_RMS, threshold)
+                # A short ending can fall below the normal gate. Allow a
+                # second look after 300 ms if at least two frames were voiced.
+                if not paused and len(since) >= int(0.3 * SAMPLE_RATE):
+                    needed = 2
                 if not has_speech(since, min_windows=needed, threshold=tail_threshold):
                     # Room tone cannot show a new word. Keep the decoder idle
                     # so it is free the moment speech resumes.
@@ -1766,7 +1799,9 @@ class Server:
                 if self._preview_stop.wait(timeout=POLL_INTERVAL):
                     break
                 continue
-            audio, preview_start = preview_audio(full_audio)
+            # Every visible preview may be accepted as the final transcript.
+            # Keep the entire utterance, bounded by the app's 45 s timer.
+            audio, preview_start = full_audio, 0
             try:
                 decode_started = time.perf_counter()
                 self._model_busy_since = decode_started
@@ -1835,6 +1870,7 @@ class Server:
                 if self.active:
                     emit({
                         "type": "partial",
+                        "covers_start": preview_start == 0,
                         "committed": self.committed,
                         "tail": text[len(self.committed):],
                     })
@@ -1849,10 +1885,9 @@ class Server:
             cooldown = preview_cooldown(
                 full_len / SAMPLE_RATE,
                 decode_seconds,
-                windowed=preview_start > 0,
             )
             # Unlike time.sleep(), Event.wait() lets stop() wake an idle
-            # preview thread immediately instead of adding up to one second to
+            # preview thread immediately instead of adding the cooldown to
             # release latency at the long-utterance cap.
             if self._preview_stop.wait(timeout=cooldown):
                 break
@@ -1985,6 +2020,17 @@ class Server:
                 self.learned_context = text
                 self._context_revision += 1
 
+    def accept_preview(self, text: str) -> None:
+        # Swift captured the displayed, stabilized text. A concurrent decode
+        # may already have replaced the raw cache by the time this arrives.
+        started = time.perf_counter()
+        self.active = False
+        self._preview_stop.set()
+        with self.lock:
+            secs = len(self.buf) / SAMPLE_RATE
+        self._emit_final(text, secs, 0, started, "accepted-preview", 0)
+        self._join_preview_thread()
+
     def stop(self) -> None:
         stop_started = time.perf_counter()
         self.active = False
@@ -2020,7 +2066,13 @@ class Server:
         # so neither may stand in for the final decode. Trailing silence needs
         # no such rule: reuse is already limited to a MAX_SILENT_REUSE_TAIL
         # tail, far below the length at which the model starts inventing.
-        preview_reusable = not pause_compressed and not lead_trimmed
+        # A final click can make trailing silence look like an internal
+        # pause. In that case only permit the strict release-noise path.
+        click_only = False
+        if pause_compressed:
+            prefix = audio[:-RELEASE_NOISE_SAMPLES]
+            click_only = len(compress_internal_pauses(prefix, threshold=threshold)) == len(prefix)
+        preview_reusable = (not pause_compressed or click_only) and not lead_trimmed
         # A separate final model is the whole point of the final pass: a
         # preview from the fast model must never stand in for it.
         final_session = getattr(self, "final_session", None)
@@ -2028,11 +2080,13 @@ class Server:
             preview_reusable = False
 
         # Fastest path: a previously completed preview already contains the
-        # whole utterance (or differs only by a short stable silence tail). Emit
+        # whole utterance (or differs only by a confidently silent tail). Emit
         # before waiting for a newer, now-unneeded preview that may be in flight.
         reusable = None
         if preview_reusable:
-            reusable = self._reusable_preview(audio, context_revision)
+            reusable = self._reusable_preview(audio, context_revision, at_stop=True)
+            if click_only and reusable and reusable.mode != "reuse-release-noise":
+                reusable = None
         if reusable is not None and reusable.result.context_verified:
             self._emit_final(
                 reusable.result.text,
@@ -2059,7 +2113,17 @@ class Server:
         preview_context = self._recent_context_preview(audio, context_revision)
         reusable = None
         if preview_reusable:
-            reusable = self._reusable_preview(audio, context_revision)
+            reusable = self._reusable_preview(audio, context_revision, at_stop=True, log_rejection=True)
+            if click_only and reusable and reusable.mode != "reuse-release-noise":
+                self._log_reuse_rejection(audio, "internal-pause")
+                reusable = None
+        else:
+            reasons = [reason for reason, applies in (
+                ("separate-final-model", final_session is not None),
+                ("internal-pause", pause_compressed),
+                ("leading-silence", lead_trimmed),
+            ) if applies]
+            self._log_reuse_rejection(audio, "+".join(reasons))
         if reusable is not None:
             result = reusable.result
             inference_started = time.perf_counter()
@@ -2181,6 +2245,8 @@ class Server:
             stop_started,
             mode,
             wait_ms,
+            unseen_samples=(len(audio) - self._last_preview_len
+                            if 0 < self._last_preview_len <= len(audio) else None),
             language=result.language,
             review=review,
         )
@@ -2241,6 +2307,8 @@ def main() -> int:
                 server.start(msg.get("short_utterance_language"))
             elif cmd == "audio":
                 server.audio(msg["pcm"])
+            elif cmd == "accept_preview":
+                server.accept_preview(msg["text"])
             elif cmd == "stop":
                 server.stop()
             elif cmd == "beam_search":

@@ -80,6 +80,23 @@ class FinalizationTests(unittest.TestCase):
         self.assertEqual(events[0]["type"], "final")
         return events[0]
 
+    def test_accept_uses_display_snapshot_without_decoding(self):
+        server = self.make_server([])
+        server._last_preview_text = "newer raw result"
+        with patch.object(asr_server, "emit") as emitted:
+            server.accept_preview("屏幕上的文字")
+        emitted.assert_called_once()
+        event = emitted.call_args.args[0]
+        self.assertEqual(event["text"], "屏幕上的文字")
+        self.assertEqual(event["mode"], "accepted-preview")
+        self.assertFalse(server.active)
+
+    def test_preview_coverage_and_short_ending(self):
+        server = self.make_server(["hello", "hello there"], seconds=11.9)
+        events = self.preview(server, [np.concatenate((voice(0.04), silence(0.3)))])
+        self.assertEqual([e["covers_start"] for e in events], [True, True])
+        self.assertEqual(events[-1]["committed"] + events[-1]["tail"], "hello there")
+
     def test_preview_retracts_stale_prefix_after_confirmed_revision(self):
         original = "我用Codex写代码。"
         for revised in ("我用Codec写代码。", "我用Codex。", "我想用Codex写代码。"):
@@ -208,14 +225,26 @@ class FinalizationTests(unittest.TestCase):
         events = self.preview(server, [])
         self.assertEqual(events[0]["committed"] + events[0]["tail"], "Codex")
 
-    def test_rolling_preview_does_not_override_full_final(self):
+    def test_full_preview_through_dictation_limit(self):
+        server = self.make_server(["开头", "开头和中间", "开头和中间还有结尾"], seconds=11)
+        events = self.preview(server, [voice(10), voice(24)])
+        self.assertEqual(server.session.lengths, [samples(n) for n in (11, 21, 45)])
+        self.assertTrue(all(e["covers_start"] for e in events))
+        text = events[-1]["committed"] + events[-1]["tail"]
+        self.assertEqual(text, "开头和中间还有结尾")
+        with patch.object(asr_server, "emit") as emitted:
+            server.accept_preview(text)
+        self.assertEqual(emitted.call_args.args[0]["text"], text)
+        self.assertEqual(len(server.session.calls), 3)
+
+    def test_long_preview_does_not_override_new_speech(self):
         recent = "we use Codex to write tests"
         server = self.make_server(
             [recent, recent, "Earlier we used Vim. Now we use Codec to write tests quickly"],
             seconds=13.0,
         )
         self.preview(server, [voice(0.2)])
-        self.assertGreater(server._last_preview_start, 0)
+        self.assertEqual(server._last_preview_start, 0)
         server.buf = np.concatenate((server.buf, voice(0.2)))
         final = self.final(server)
         self.assertEqual(
@@ -266,6 +295,64 @@ class FinalizationTests(unittest.TestCase):
             events[-1]["committed"] + events[-1]["tail"], "先打开设置"
         )
         self.assertEqual(self.final(server)["text"], "先打开设置")
+
+    def test_release_reuses_new_words_without_a_duplicate_preview(self):
+        for delay in (0.16, 0.65, 4.5):
+            with self.subTest(delay=delay):
+                server = self.make_server(["打开", "打开设置"], seconds=13)
+                self.preview(server, [voice(0.3)])
+                server.buf = np.concatenate((server.buf, silence(delay)))
+                final = self.final(server)
+                self.assertEqual(final["mode"], "reuse-silent-tail")
+                self.assertEqual(final["text"], "打开设置")
+                self.assertEqual(final["ms"], 0)
+                self.assertEqual(len(server.session.calls), 2)
+
+    def test_release_noise_is_ignored_only_after_quiet_at_stop(self):
+        for quiet_ms, noise_ms, level in [(1540, 14, .0719), (480, 13, .01788),
+                                          (200, 30, .08), (400, 30, .08), (2000, 30, .08)]:
+            with self.subTest(quiet_ms=quiet_ms):
+                server = self.make_server(["完整预览"], seconds=10)
+                self.preview(server, [])
+                burst = np.full(noise_ms * 16, level, dtype=np.float32)
+                server.buf = np.concatenate((server.buf, silence(quiet_ms / 1000), burst))
+                self.assertIsNone(server._reusable_preview(server.buf, server._context_revision))
+                final = self.final(server)
+                self.assertEqual(final["mode"], "reuse-release-noise")
+                self.assertEqual(final["ms"], 0)
+                self.assertEqual(final["unseen_ms"], quiet_ms + noise_ms)
+                self.assertEqual(len(server.session.calls), 1)
+
+    def test_release_noise_does_not_mask_earlier_audio(self):
+        for tail in (np.concatenate((silence(.199), voice(.03))), np.concatenate((silence(.2), voice(.02))),
+                     np.concatenate((silence(.6), voice(.04))),
+                     np.concatenate((silence(.5), voice(.12), silence(.5), voice(.02)))):
+            server = self.make_server(["打开", "打开设置"])
+            self.preview(server, [])
+            server.buf = np.concatenate((server.buf, tail))
+            self.assertEqual(self.final(server)["text"], "打开设置")
+
+    def test_rejection_logs_tail_without_transcript(self):
+        for reason, tail in (("tail-peak", voice(0.2) * 2), ("tail-rms", voice(0.2))):
+            with self.subTest(reason=reason):
+                server = self.make_server(["private", "private ending"])
+                self.preview(server, [])
+                server.buf = np.concatenate((server.buf, tail))
+                with patch("sys.stderr") as log:
+                    final = self.final(server)
+                self.assertEqual(final["unseen_ms"], 200)
+                message = str(log.write.call_args_list)
+                self.assertIn("reason=" + reason, message)
+                self.assertIn("rms_limit=", message)
+                self.assertNotIn("private", message)
+
+    def test_single_preview_does_not_hide_an_unheard_word(self):
+        server = self.make_server(["打开", "打开设置"])
+        self.preview(server, [])
+        server.buf = np.concatenate((server.buf, voice(0.12) * 0.4, silence(0.16)))
+        final = self.final(server)
+        self.assertEqual(final["mode"], "fresh-final")
+        self.assertEqual(final["text"], "打开设置")
 
     def test_quiet_spoken_tail_at_release_gets_a_fresh_final(self):
         quiet_tail = voice(0.2) * 0.4
@@ -516,7 +603,7 @@ class FinalizationTests(unittest.TestCase):
 
 
     def test_long_trailing_silence_is_trimmed_for_the_fresh_final_decode(self):
-        # Twelve idle seconds after two words are far past the 2 s reuse tail,
+        # Twelve idle seconds after two words are far past the reuse limit,
         # so this is a fresh decode; it must see half a second of that idle.
         server = self.make_server(["Okay, so."], seconds=0.0)
         server.buf = np.concatenate((voice(2.0), silence(12.0)))

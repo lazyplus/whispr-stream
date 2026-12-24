@@ -31,6 +31,8 @@ final class AppState: ObservableObject {
     @Published private(set) var performanceCondition = SystemPerformanceCondition.normal
     @Published private(set) var isPerformanceNoticeVisible = false
 
+    var onAcceptPreview: ((String) -> Void)?
+    @Published var previewCoversStart = false
     var onDictationLimitReached: (() -> Void)?
 
     private var dictationTimer: Timer?
@@ -72,6 +74,7 @@ final class AppState: ObservableObject {
 
     func reset() {
         stopDictationTimer()
+        previewCoversStart = false
         committed = ""
         tail = ""
         level = 0
