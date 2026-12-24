@@ -80,6 +80,9 @@ SPEECH_MIN_ACTIVE_WINDOWS = 3
 # frames before the first preview only; finals keep the short gate so a
 # one-word utterance is never rejected. After a preview that decoded to
 # nothing, re-arm on the next microphone chunk instead of MIN_NEW_AUDIO.
+# Give automatic language detection more context on the first live pass.
+# Keep MIN_SECONDS independent so a quick release still gets a final.
+DEFAULT_FIRST_PREVIEW_MS = 1000
 FIRST_PREVIEW_MIN_ACTIVE_WINDOWS = 10
 EMPTY_PREVIEW_MIN_NEW_AUDIO = POLL_INTERVAL
 
@@ -1744,7 +1747,8 @@ class Server:
                 EMPTY_PREVIEW_MIN_NEW_AUDIO if last_preview_empty else MIN_NEW_AUDIO
             )
             grew = full_len - last_len >= int(min_new_audio * SAMPLE_RATE)
-            if full_len < int(MIN_SECONDS * SAMPLE_RATE) or not grew:
+            minimum = (self._first_preview_samples if first_pending else int(MIN_SECONDS * SAMPLE_RATE))
+            if full_len < minimum or not grew:
                 time.sleep(POLL_INTERVAL)
                 continue
             min_windows = (
@@ -1925,7 +1929,8 @@ class Server:
             flush=True,
         )
 
-    def start(self, short_utterance_language: str | None = None) -> None:
+    def start(self, short_utterance_language: str | None = None,
+              first_preview_ms: int = DEFAULT_FIRST_PREVIEW_MS) -> None:
         # A fast final can reach Swift before its superseded preview pass has
         # finished cleaning up. A new start command is already ordered ahead of
         # its audio in the pipe, so wait here instead of rejecting the press:
@@ -1955,6 +1960,9 @@ class Server:
         # First-preview timing, reported once per utterance on stderr so the
         # app log shows where a slow start spent its time.
         self._utterance_started = time.perf_counter()
+        if type(first_preview_ms) is not int or not 300 <= first_preview_ms <= 5000:
+            first_preview_ms = DEFAULT_FIRST_PREVIEW_MS
+        self._first_preview_samples = first_preview_ms * SAMPLE_RATE // 1000
         self._first_preview_pending = True
         self._speech_gate_misses = 0
         self._preroll_ms = 0
@@ -2304,7 +2312,7 @@ def main() -> int:
         cmd = msg.get("cmd")
         try:
             if cmd == "start":
-                server.start(msg.get("short_utterance_language"))
+                server.start(msg.get("short_utterance_language"), msg.get("first_preview_ms", DEFAULT_FIRST_PREVIEW_MS))
             elif cmd == "audio":
                 server.audio(msg["pcm"])
             elif cmd == "accept_preview":

@@ -708,6 +708,7 @@ class FirstPreviewTests(FinalizationTests):
     def make_utterance(self, outputs, audio):
         server = self.make_server(outputs)
         server.buf = audio
+        server._first_preview_samples = samples(0.6)
         server._first_preview_pending = True
         server._speech_gate_misses = 0
         server._utterance_started = asr_server.time.perf_counter()
@@ -743,54 +744,78 @@ class FirstPreviewTests(FinalizationTests):
             server._loop()
         return [call.args[0] for call in emitted.call_args_list]
 
+    def test_start_applies_preview_duration_per_utterance(self):
+        server = self.make_server(["hello"] * 4)
+        for options, minimum in [({}, 1.0), ({"first_preview_ms": 1700}, 1.7),
+                                 ({"first_preview_ms": 300}, 0.3),
+                                 ({"first_preview_ms": -1}, 1.0)]:
+            with patch.object(asr_server.threading, "Thread"):
+                server.start(**options)
+            server._thread = None
+            server.buf = voice(minimum)[:-1]
+            self.run_loop(server, on_sleep=[voice(0.01)[:1]])
+            self.assertEqual(server.session.lengths[-1], samples(minimum))
+            server._preview_stop = threading.Event()
+
+    def test_first_preview_waits_for_audio_even_with_continuous_speech(self):
+        server = self.make_utterance(["你好"], voice(0.4))
+        self.run_loop(server, on_sleep=[voice(0.1), voice(0.1)])
+        self.assertEqual(server.session.lengths, [samples(0.6)])
+
+    def test_short_release_still_gets_a_final_before_first_preview(self):
+        server = self.make_utterance(["好"], voice(0.4))
+        self.assertEqual(self.run_loop(server), [])
+        self.assertEqual(self.final(server)["text"], "好")
+        self.assertEqual(server.session.lengths, [samples(0.4)])
+
     def test_first_preview_waits_for_200ms_of_speech(self):
-        # 0.4 s of audio with 100 ms of speech passes the final-decode gate
+        # 0.6 s of audio with 100 ms of speech passes the final-decode gate
         # but is not enough for a first preview; one more 100 ms chunk is.
-        opening = np.concatenate((silence(0.3), voice(0.1)))
+        opening = np.concatenate((silence(0.5), voice(0.1)))
         self.assertTrue(asr_server.has_speech(opening))
         server = self.make_utterance(["Hello"], opening)
         events = self.run_loop(server, on_sleep=[voice(0.1)])
-        self.assertEqual(server.session.lengths, [samples(0.5)])
+        self.assertEqual(server.session.lengths, [samples(0.7)])
         self.assertEqual(server._speech_gate_misses, 1)
         self.assertEqual(events[-1]["committed"] + events[-1]["tail"], "Hello")
 
     def test_later_previews_keep_the_normal_cadence(self):
-        server = self.make_utterance(["Hello", "Hello there"], voice(0.5))
+        server = self.make_utterance(["Hello", "Hello there"], voice(0.6))
         events = self.run_loop(server, on_cooldown=[voice(0.2)])
         self.assertFalse(server._first_preview_pending)
-        self.assertEqual(server.session.lengths, [samples(0.5), samples(0.7)])
+        self.assertEqual(server.session.lengths, [samples(0.6), samples(0.8)])
         self.assertEqual(events[-1]["committed"] + events[-1]["tail"], "Hello there")
 
     def test_empty_preview_rearms_on_the_next_microphone_chunk(self):
-        server = self.make_utterance(["", "Hello"], voice(0.5))
+        server = self.make_utterance(["", "Hello"], voice(0.6))
         events = self.run_loop(server, on_cooldown=[voice(0.04)])
-        self.assertEqual(server.session.lengths, [samples(0.5), samples(0.54)])
+        self.assertEqual(server.session.lengths, [samples(0.6), samples(0.64)])
         self.assertEqual(events[-1]["committed"] + events[-1]["tail"], "Hello")
 
     def test_utterance_start_prerolls_the_model_before_audio_arrives(self):
         # The fake decoder answers the silent pre-roll first, then the speech.
         server = self.make_utterance(["", "Hello"], silence(0))
-        chunks = [voice(0.1)] * 5
+        chunks = [voice(0.1)] * 6
         events = self.run_loop(server, on_sleep=chunks)
         # One silent pre-roll decode, no partial for it, then the real decode
-        # once 0.3 s of audio holds 200 ms of speech.
+        # once 0.6 s of audio holds 200 ms of speech.
         self.assertEqual(server.session.lengths[0], samples(asr_server.PREROLL_SEC))
-        self.assertEqual(server.session.lengths[1:], [samples(0.3)])
+        self.assertEqual(server.session.lengths[1:], [samples(0.6)])
         self.assertGreaterEqual(server._preroll_ms, 0)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["committed"] + events[0]["tail"], "Hello")
 
     def test_no_preroll_when_audio_is_already_waiting(self):
-        server = self.make_utterance(["Hello"], voice(0.5))
+        server = self.make_utterance(["Hello"], voice(0.6))
         self.run_loop(server)
-        self.assertEqual(server.session.lengths, [samples(0.5)])
+        self.assertEqual(server.session.lengths, [samples(0.6)])
 
     def test_non_empty_preview_still_waits_for_min_new_audio(self):
-        server = self.make_utterance(["Hi", "Hi there"], voice(0.5))
+        server = self.make_utterance(["Hi", "Hi there"], voice(0.6))
         events = self.run_loop(server, on_cooldown=[voice(0.04)], on_sleep=[voice(0.04)] * 2)
         # 40 ms chunks accumulate to 120 ms < MIN_NEW_AUDIO; the loop polls
         # without decoding until the harness ends it.
-        self.assertEqual(server.session.lengths, [samples(0.5)])
+        self.assertEqual(server.session.lengths, [samples(0.6)])
         self.assertEqual(events[-1]["committed"] + events[-1]["tail"], "Hi")
 
 

@@ -310,6 +310,24 @@ private struct GeneralTab: View {
                     .font(.callout)
             }
 
+            Section {
+                LabeledContent("Minimum recording time") {
+                    HStack {
+                        Text("\(Double(settings.firstPreviewMS) / 1000, specifier: "%.1f") s")
+                            .monospacedDigit()
+                        Stepper("Minimum recording time", value: $settings.firstPreviewMS,
+                                in: Settings.firstPreviewRangeMS, step: 100)
+                            .labelsHidden()
+                    }
+                }
+            } header: {
+                Text("First preview")
+            } footer: {
+                Text("Shorter recordings skip the preview and transcribe when you stop. Longer recordings update live after this point.")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+            }
+
             AudioSourceSection(settings: settings)
 
             Section("Output") {

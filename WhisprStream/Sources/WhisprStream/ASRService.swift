@@ -254,8 +254,8 @@ final class ASRService {
         return !shutdownRequested
     }
 
-    func beginUtterance(shortUtteranceLanguage: String?) {
-        var command: [String: Any] = ["cmd": "start"]
+    func beginUtterance(shortUtteranceLanguage: String?, firstPreviewMS: Int) {
+        var command: [String: Any] = ["cmd": "start", "first_preview_ms": firstPreviewMS]
         if let shortUtteranceLanguage {
             command["short_utterance_language"] = shortUtteranceLanguage
         }

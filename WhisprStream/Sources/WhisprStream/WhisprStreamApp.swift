@@ -937,7 +937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let shortLanguage = ShortUtteranceLanguageResolver.modelLanguage(
             for: settings.shortUtteranceLanguage
         )
-        asr.beginUtterance(shortUtteranceLanguage: shortLanguage)
+        asr.beginUtterance(shortUtteranceLanguage: shortLanguage, firstPreviewMS: settings.firstPreviewMS)
         startCapture()
         // Accessibility is instantaneous when an editor exposes its text.
         // For other apps, run the guarded keyboard fallback while the user

@@ -240,6 +240,11 @@ final class Settings: ObservableObject {
         didSet { defaults.set(usePunctuation, forKey: Keys.usePunctuation) }
     }
 
+    static let firstPreviewRangeMS = 300...5000
+    @Published var firstPreviewMS: Int {
+        didSet { defaults.set(firstPreviewMS, forKey: Keys.firstPreviewMS) }
+    }
+
     /// Drop hesitation sounds such as "um" and "呃" from finished dictations.
     @Published var removeFillerWords: Bool {
         didSet { defaults.set(removeFillerWords, forKey: Keys.removeFillerWords) }
@@ -604,6 +609,7 @@ final class Settings: ObservableObject {
         static let captureCorrections = "captureCorrections.v1"
         static let usePunctuation = "usePunctuation"
         static let removeFillerWords = "removeFillerWords"
+        static let firstPreviewMS = "firstPreviewMS"
         static let contextAwareCapitalization = "contextAwareCapitalization"
         static let shortUtteranceLanguage = "shortUtteranceLanguage"
         static let playSound = "playSound"
@@ -677,6 +683,8 @@ final class Settings: ObservableObject {
         captureCorrections = defaults.bool(forKey: Keys.captureCorrections)
         usePunctuation = defaults.object(forKey: Keys.usePunctuation) as? Bool ?? true
         removeFillerWords = defaults.object(forKey: Keys.removeFillerWords) as? Bool ?? true
+        let savedPreview = defaults.integer(forKey: Keys.firstPreviewMS)
+        firstPreviewMS = Self.firstPreviewRangeMS.contains(savedPreview) ? savedPreview : 1000
         contextAwareCapitalization = defaults.object(
             forKey: Keys.contextAwareCapitalization
         ) as? Bool ?? false

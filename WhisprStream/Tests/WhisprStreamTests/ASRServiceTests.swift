@@ -62,6 +62,7 @@ final class ASRServiceTests: XCTestCase {
             command = message.get("cmd")
             if command == "start":
                 assert not started and chunks == 0
+                assert message["first_preview_ms"] == 1700
                 assert message["short_utterance_language"] == "English"
                 started = True
             elif command == "audio":
@@ -107,7 +108,7 @@ final class ASRServiceTests: XCTestCase {
         // block until the delayed process starts reading; queued writes return
         // without stalling either the audio callback or the app's main thread.
         let startedAt = ProcessInfo.processInfo.systemUptime
-        service.beginUtterance(shortUtteranceLanguage: "English")
+        service.beginUtterance(shortUtteranceLanguage: "English", firstPreviewMS: 1700)
         for index in 0..<16 {
             service.sendAudio(Data(repeating: UInt8(index), count: 8_192))
         }
